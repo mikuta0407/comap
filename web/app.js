@@ -145,11 +145,20 @@ function findBlockRect(c) {
   return state.blocks.find((b) =>
     mapArea(b.map_id) === c.area && b.block === c.block && blockHasNum(b, c.num));
 }
-// 机1本の大きさ。a / b のサークルは、番号の並ぶ向きに半分にする
-function cellSize(b, dim, side) {
+// ブロックの中での机の位置。pos は開始番号の側の端から数えた段、
+// end は誕生日席(2列の島の両端の段)。机の向きが90度違い、隣の列の机と横に並ぶ
+function deskAt(b, num) {
+  const r = effRows(b);
+  const col = num < b.nfrom + r ? 0 : 1; // 0: 開始側の列、1: 終端側の列
+  const pos = col === 0 ? num - b.nfrom : b.nto - num;
+  return { r, col, pos, end: !oneColumn(b) && r >= 3 && (pos === 0 || pos === r - 1) };
+}
+// マーカーの大きさ。a / b のサークルは、机の長い辺を半分にする
+function cellSize(b, dim, c) {
   const { cw, ch } = deskSize(b, dim);
-  if (side !== 'a' && side !== 'b') return { cw, ch };
-  return { cw: b.orient === 'v' ? cw : cw / 2, ch: b.orient === 'h' ? ch : ch / 2 };
+  if (c.side !== 'a' && c.side !== 'b') return { cw, ch };
+  if (b.orient === 'd') return { cw: cw / 2, ch: ch / 2 };
+  return (b.orient === 'v') !== deskAt(b, c.num).end ? { cw, ch: ch / 2 } : { cw: cw / 2, ch };
 }
 // 壁のように番号が1列だけの帯。矩形の幅がそのまま机の幅になる
 function oneColumn(b) { return b.nto - b.nfrom + 1 <= effRows(b); }
@@ -171,21 +180,21 @@ function placement(c) {
     const dim = mapImages[c.map_id];
     if (!dim || !dim.ok) return null;
     const b = findBlockRect(c);
-    const cell = b ? cellSize(b, dim, c.side) : { cw: 34, ch: 20 };
+    const cell = b ? cellSize(b, dim, c) : { cw: 34, ch: 20 };
     return { map: c.map_id, x: c.pos_x * dim.w, y: c.pos_y * dim.h, ...cell };
   }
   const b = findBlockRect(c);
   if (!b) return null;
   const dim = mapImages[b.map_id];
   if (!dim || !dim.ok) return null;
-  const r = effRows(b);
-  let col, pos;
-  if (c.num < b.nfrom + r) { col = 0; pos = c.num - b.nfrom; }       // 開始側の列(下から数える)
-  else { col = 1; pos = b.nto - c.num; }                             // 終端側の列(下から数える)
-  // 01a, 01b, 02a, 02b… と番号順に続くので、a は若い番号の側、b はその反対側の半分
+  const { r, col, end, ...at } = deskAt(b, c.num);
+  let pos = at.pos;
+  let across = oneColumn(b) ? 0.5 : col === 0 ? 0.75 : 0.25;
+  // 01a, 01b, 02a, 02b… と番号順に続くので、a は若い番号の側、b はその反対側の半分。
+  // 番号は島を一周するので、誕生日席では始まりの端と折り返しの端で向きが逆になる
   const half = c.side === 'a' ? -0.25 : c.side === 'b' ? 0.25 : 0;
-  pos += col === 0 ? half : -half;
-  const across = oneColumn(b) ? 0.5 : col === 0 ? 0.75 : 0.25;
+  if (end) across += (pos === 0 ? half : -half) / 2;
+  else pos += col === 0 ? half : -half;
   let fx, fy;
   if (b.orient === 'v') {
     fx = across;
@@ -199,7 +208,7 @@ function placement(c) {
     fy = across;
   }
   if (b.flip) { fx = 1 - fx; fy = 1 - fy; }
-  return { map: b.map_id, x: (b.x + fx * b.w) * dim.w, y: (b.y + fy * b.h) * dim.h, ...cellSize(b, dim, c.side) };
+  return { map: b.map_id, x: (b.x + fx * b.w) * dim.w, y: (b.y + fy * b.h) * dim.h, ...cellSize(b, dim, c) };
 }
 
 function circleDone(c) {
