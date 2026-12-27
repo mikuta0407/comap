@@ -101,7 +101,7 @@ func (s *Server) apiGroup(w http.ResponseWriter, r *http.Request, gid int64) {
 	}
 	out := map[string]any{"members": members}
 	if role, _ := s.db.roleIn(gid, userOf(r).ID); role == "owner" {
-		if out["invites"], err = s.db.listInvites(gid); err != nil {
+		if out["invites"], err = s.db.listInvites(&gid); err != nil {
 			saveError(w, err)
 			return
 		}
@@ -153,10 +153,10 @@ func (s *Server) apiCreateInvite(w http.ResponseWriter, r *http.Request, gid int
 }
 
 func (s *Server) apiDeleteInvite(w http.ResponseWriter, r *http.Request, gid int64) {
-	done(w, s.db.deleteInvite(gid, pathID(r, "iid")))
+	done(w, s.db.deleteInvite(&gid, pathID(r, "iid")))
 }
 
-/* ---- 招待リンクを開いた人(未ログインでも使う) ---- */
+/* ---- リンクを開いた人(登録と再設定は未ログインで使う) ---- */
 
 func (s *Server) apiInviteInfo(w http.ResponseWriter, r *http.Request) {
 	var req struct{ Token string }
@@ -168,44 +168,46 @@ func (s *Server) apiInviteInfo(w http.ResponseWriter, r *http.Request) {
 		saveError(w, err)
 		return
 	}
-	out := map[string]any{"group": info.GroupName, "user": info.UserName, "me": ""}
+	out := map[string]any{"kind": info.Kind, "group": info.GroupName, "user": info.UserName, "me": ""}
 	if u := s.sessionUser(r); u != nil {
 		out["me"] = u.Name
 	}
 	writeJSON(w, 200, out)
 }
 
-// apiJoin は招待を受ける。ログイン中ならその人が参加し、そうでなければ登録して参加する。
-func (s *Server) apiJoin(w http.ResponseWriter, r *http.Request) {
-	var req struct {
-		Token, Name, Password string
-		Register              bool
-	}
+// apiRegister は登録リンクでユーザーを作り、そのままログインする
+func (s *Server) apiRegister(w http.ResponseWriter, r *http.Request) {
+	var req struct{ Token, Name, Password string }
 	if !readJSON(w, r, &req) {
 		return
 	}
-	var uid int64
-	if req.Register {
-		var err error
-		if req.Name, err = cleanName(req.Name, "名前"); err == nil {
-			err = validPassword(req.Password)
-		}
-		if err != nil {
-			saveError(w, err)
-			return
-		}
-	} else if u := s.sessionUser(r); u != nil {
-		uid = u.ID
-	} else {
-		apiError(w, 401, errors.New("ログインしてください"))
-		return
+	name, err := cleanName(req.Name, "名前")
+	if err == nil {
+		err = validPassword(req.Password)
 	}
-	uid, gid, err := s.db.acceptInvite(req.Token, uid, req.Name, req.Password)
 	if err != nil {
 		saveError(w, err)
 		return
 	}
-	if req.Register && !s.startSession(w, r, uid) {
+	uid, err := s.db.register(req.Token, name, req.Password)
+	if err != nil {
+		saveError(w, err)
+		return
+	}
+	if s.startSession(w, r, uid) {
+		done(w, nil)
+	}
+}
+
+// apiJoin は、ログイン中の人を参加リンクのグループに入れる
+func (s *Server) apiJoin(w http.ResponseWriter, r *http.Request) {
+	var req struct{ Token string }
+	if !readJSON(w, r, &req) {
+		return
+	}
+	gid, err := s.db.join(req.Token, userOf(r).ID)
+	if err != nil {
+		saveError(w, err)
 		return
 	}
 	writeJSON(w, 200, map[string]int64{"group": gid})
@@ -255,7 +257,25 @@ func (s *Server) apiUsers(w http.ResponseWriter, r *http.Request) {
 		apiError(w, 500, err)
 		return
 	}
-	writeJSON(w, 200, users)
+	invites, err := s.db.listInvites(nil)
+	if err != nil {
+		apiError(w, 500, err)
+		return
+	}
+	writeJSON(w, 200, map[string]any{"users": users, "invites": invites})
+}
+
+func (s *Server) apiCreateSignup(w http.ResponseWriter, r *http.Request) {
+	token, expires, err := s.db.createInvite(nil, nil, &userOf(r).ID)
+	if err != nil {
+		saveError(w, err)
+		return
+	}
+	writeJSON(w, 200, map[string]string{"token": token, "expires_at": expires})
+}
+
+func (s *Server) apiDeleteSignup(w http.ResponseWriter, r *http.Request) {
+	done(w, s.db.deleteInvite(nil, pathID(r, "iid")))
 }
 
 func (s *Server) apiCreateReset(w http.ResponseWriter, r *http.Request) {

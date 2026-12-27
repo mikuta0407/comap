@@ -1295,6 +1295,7 @@ $('#miPrint').onclick = () => {
 
 /* ================= グループとアカウント ================= */
 const groupDlg = $('#groupDlg');
+function groupLabel(g) { return g.name + (g.mine ? '(自分)' : ''); }
 function listItem(text, ...buttons) {
   const li = document.createElement('li');
   const span = document.createElement('span');
@@ -1314,6 +1315,12 @@ function showLink(token, note) {
   $('#linkBox').hidden = false;
   $('#linkBox').scrollIntoView({ block: 'nearest' });
 }
+function inviteItems(invites, url, verb) {
+  return invites.map((v) => listItem(
+    `${new Date(v.expires_at).toLocaleString('ja-JP', { dateStyle: 'short', timeStyle: 'short' })} まで(${v.uses}人が${verb})`,
+    ['取り消す', async () => { await api('DELETE', `${url}/${v.id}`); $('#linkBox').hidden = true; await renderGroupDlg(); }],
+  ));
+}
 async function openGroupDlg() {
   menu.hidden = true;
   $('#linkBox').hidden = true;
@@ -1323,7 +1330,7 @@ async function openGroupDlg() {
 async function renderGroupDlg() {
   const g = state.group, me = state.me;
   $('#meName').textContent = me.name;
-  $('#groupSel').replaceChildren(...state.groups.map((x) => new Option(x.name, x.id, false, g && x.id === g.id)));
+  $('#groupSel').replaceChildren(...state.groups.map((x) => new Option(groupLabel(x), x.id, false, g && x.id === g.id)));
   $('#noGroup').hidden = !!g;
   $('#groupDetail').hidden = !g;
   $('#adminBox').hidden = !me.admin;
@@ -1345,13 +1352,12 @@ async function renderGroupDlg() {
       }],
     )));
     $('#inviteBox').hidden = $('#groupRename').hidden = !owner;
-    $('#inviteList').replaceChildren(...(detail.invites || []).map((v) => listItem(
-      `${new Date(v.expires_at).toLocaleString('ja-JP', { dateStyle: 'short', timeStyle: 'short' })} まで(${v.uses}人が参加)`,
-      ['取り消す', async () => { await api('DELETE', `/api/groups/${g.id}/invites/${v.id}`); $('#linkBox').hidden = true; await renderGroupDlg(); }],
-    )));
+    $('#groupLeave').hidden = g.mine;
+    $('#inviteList').replaceChildren(...inviteItems(detail.invites || [], `/api/groups/${g.id}/invites`, '参加'));
   }
   if (me.admin) {
-    const users = await api('GET', '/api/users');
+    const { users, invites } = await api('GET', '/api/users');
+    $('#signupList').replaceChildren(...inviteItems(invites, '/api/invites', '登録'));
     $('#userList').replaceChildren(...users.map((u) => listItem(u.name + (u.admin ? '(管理者)' : ''),
       ['再設定リンク', async () => showLink((await api('POST', `/api/users/${u.id}/reset`)).token, `「${u.name}」のパスワードを再設定するリンクです。`)])));
   }
@@ -1375,7 +1381,14 @@ $('#inviteBtn').onclick = async () => {
   try {
     const { token } = await api('POST', `/api/groups/${state.group.id}/invites`);
     await renderGroupDlg();
-    showLink(token, `「${state.group.name}」への招待リンクです。`);
+    showLink(token, `「${state.group.name}」のグループへの参加リンクです。登録済みの人に送ってください。`);
+  } catch (e) {}
+};
+$('#signupBtn').onclick = async () => {
+  try {
+    const { token } = await api('POST', '/api/invites');
+    await renderGroupDlg();
+    showLink(token, 'ユーザー登録リンクです。グループにも入ってもらう場合は、参加リンクも送ってください。');
   } catch (e) {}
 };
 $('#linkCopy').onclick = async () => {
@@ -1400,7 +1413,7 @@ $('#groupRename').onclick = async () => {
   try { await api('PATCH', `/api/groups/${state.group.id}`, { name }); await switchGroup(cur.group); await renderGroupDlg(); } catch (e) {}
 };
 $('#groupLeave').onclick = async () => {
-  if (!confirm(`「${state.group.name}」を抜けますか? 戻るには、もう一度招待してもらう必要があります。`)) return;
+  if (!confirm(`「${state.group.name}」を抜けますか? 戻るには、もう一度参加リンクを送ってもらう必要があります。`)) return;
   try { await api('DELETE', `/api/groups/${state.group.id}/members/${state.me.id}`); await switchGroup(0); await renderGroupDlg(); } catch (e) {}
 };
 $('#pwForm').addEventListener('submit', async (e) => {
@@ -1482,7 +1495,7 @@ $('#miExport').onclick = async () => {
 /* ================= 全体描画 ================= */
 function renderAll() {
   // 保存済みの設定と入力欄の見た目を合わせる
-  $('#groupName').textContent = state.group ? state.group.name : '(なし)';
+  $('#groupName').textContent = state.group ? groupLabel(state.group) : '(なし)';
   $('#miCalib').hidden = !state.me.admin; // ブロック枠は全グループ共通
   $('#hideDone').checked = cur.hideDone;
   $('#allDays').checked = cur.allDays;

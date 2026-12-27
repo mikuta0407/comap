@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <meta name="referrer" content="no-referrer">
-<title>comap 招待</title>
+<title>comap {{EVENT}}</title>
 <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><rect width='100' height='100' rx='18' fill='%231a202c'/><text x='50' y='72' font-size='60' text-anchor='middle' fill='%23ed8936' font-family='sans-serif' font-weight='bold'>C</text></svg>">
 <style>
   body{font-family:system-ui,sans-serif;background:#1a202c;color:#e2e8f0;display:flex;align-items:center;justify-content:center;min-height:100vh;margin:0}
@@ -25,7 +25,7 @@
   <h1>comap <span>{{EVENT}}</span></h1>
   <p id="msg">確認しています…</p>
   <div id="fields" hidden>
-    <input id="name" placeholder="名前(同じグループの人に見えます)" maxlength="30" autocomplete="username">
+    <input id="name" placeholder="名前(グループの人に見えます)" maxlength="30" autocomplete="username">
     <input type="password" id="pw" placeholder="パスワード(10文字以上)">
   </div>
   <div class="err" id="err"></div>
@@ -36,7 +36,7 @@
 // トークンは # の後ろに置く。サーバーのアクセスログや Referer に残らない
 const token = location.hash.slice(1);
 const $ = (id) => document.getElementById(id);
-let mode = ''; // register / login / join / reset
+let mode = ''; // register / join(ログイン中) / login(ログインして参加) / reset
 let info = {};
 
 async function post(url, body) {
@@ -59,18 +59,20 @@ function show(m) {
   $('pw').minLength = m === 'login' ? 0 : 10;
   $('pw').placeholder = m === 'login' ? 'パスワード' : m === 'reset' ? '新しいパスワード(10文字以上)' : 'パスワード(10文字以上)';
   $('msg').textContent = {
-    register: `「${info.group}」に招待されています。名前とパスワードを決めて登録してください。`,
-    login: `ログインして「${info.group}」に参加します。`,
-    join: `「${info.group}」に「${info.me}」として参加します。`,
+    register: info.me
+      ? `「${info.me}」でログイン中です。別の人のアカウントを新しく作る場合だけ、名前とパスワードを決めて登録してください。`
+      : 'comap に登録します。名前とパスワードを決めてください。',
+    login: `「${info.group}」のグループに参加します。登録した名前とパスワードでログインしてください。まだ登録していない方は、先に登録リンクを送ってもらってください。`,
+    join: `「${info.group}」のグループに「${info.me}」として参加します。`,
     reset: `「${info.user}」の新しいパスワードを決めてください。`,
   }[m];
-  $('go').textContent = { register: '登録して参加', login: 'ログインして参加', join: '参加する', reset: '変更してログイン' }[m];
+  $('go').textContent = { register: '登録する', login: 'ログインして参加', join: '参加する', reset: '変更してログイン' }[m];
   $('go').hidden = false;
-  $('toggle').hidden = m === 'reset';
-  $('toggle').textContent = m === 'login' ? '新しく登録する' : m === 'register' ? '登録済みの方はこちら' : '別のアカウントを使う';
+  $('toggle').hidden = m !== 'join';
+  $('toggle').textContent = '別のアカウントで参加する';
   $('err').textContent = '';
 }
-$('toggle').onclick = () => show(mode === 'login' ? 'register' : 'login');
+$('toggle').onclick = () => show('login');
 $('f').addEventListener('submit', async (e) => {
   e.preventDefault();
   if ($('go').disabled) return;
@@ -80,9 +82,12 @@ $('f').addEventListener('submit', async (e) => {
   try {
     if (mode === 'reset') {
       await post('/api/reset', { token, password });
+    } else if (mode === 'register') {
+      await post('/api/register', { token, name, password });
+      try { localStorage.removeItem('comap_prefs'); } catch (err) {} // 前の人が見ていたグループなど
     } else {
       if (mode === 'login') await post('/api/login', { name, password });
-      const { group } = await post('/api/join', { token, register: mode === 'register', name, password });
+      const { group } = await post('/api/join', { token });
       try {
         const prefs = JSON.parse(localStorage.getItem('comap_prefs') || '{}') || {};
         localStorage.setItem('comap_prefs', JSON.stringify({ ...prefs, group }));
@@ -96,7 +101,7 @@ $('f').addEventListener('submit', async (e) => {
 });
 post('/api/invite', { token }).then((d) => {
   info = d;
-  show(d.user ? 'reset' : d.me ? 'join' : 'register');
+  show(d.kind === 'join' && !d.me ? 'login' : d.kind);
 }).catch((e) => { $('msg').textContent = e.message; });
 </script>
 </body>

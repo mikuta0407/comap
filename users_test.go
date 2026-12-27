@@ -38,19 +38,31 @@ func (a *testApp) invite(token string, group int64) string {
 	return a.want(a.as(token, group, "POST", fmt.Sprintf("/api/groups/%d/invites", group), ""), 200, "招待")["token"].(string)
 }
 
-func (a *testApp) register(invite, name string) (token string) {
+func (a *testApp) signup() string {
 	a.t.Helper()
-	w := a.as("", 0, "POST", "/api/join", fmt.Sprintf(`{"token":%q,"register":true,"name":%q,"password":"password-%s"}`, invite, name, name))
+	return a.want(a.as("tok", 0, "POST", "/api/invites", ""), 200, "登録リンク")["token"].(string)
+}
+
+func (a *testApp) register(name string) (token string) {
+	a.t.Helper()
+	w := a.as("", 0, "POST", "/api/register", fmt.Sprintf(`{"token":%q,"name":%q,"password":"password-%s"}`, a.signup(), name, name))
 	a.want(w, 200, name+" の登録")
 	return w.Result().Cookies()[0].Value
+}
+
+func (a *testApp) join(token, invite string, code int) {
+	a.t.Helper()
+	a.want(a.as(token, 0, "POST", "/api/join", fmt.Sprintf(`{"token":%q}`, invite)), code, "参加")
 }
 
 func TestOtherGroupsAreInvisible(t *testing.T) {
 	a := newTestApp(t)
 	c := a.seed() // グループ1
-	bob := a.register(a.invite("tok", 1), "bob")
+	bob := a.register("bob")
+	a.join(bob, a.invite("tok", 1), 200)
 	gid := int64(a.want(a.as(bob, 0, "POST", "/api/groups", `{"name":"別グループ"}`), 200, "作成")["id"].(float64))
-	carol := a.register(a.invite(bob, gid), "carol") // グループ2だけに参加
+	carol := a.register("carol") // グループ1には参加しない
+	a.join(carol, a.invite(bob, gid), 200)
 
 	curl, iurl := fmt.Sprintf("/api/circles/%d", c.ID), fmt.Sprintf("/api/items/%d", c.Items[0].ID)
 	a.want(a.as(carol, 1, "PATCH", curl, `{"name":"改ざん"}`), 404, "他グループの更新")
@@ -63,7 +75,7 @@ func TestOtherGroupsAreInvisible(t *testing.T) {
 		a.want(a.as(carol, 1, m[0], "/api/groups/1"+m[1], `{"name":"x","role":"owner"}`), 404, "他グループの "+m[0]+m[1])
 	}
 	st := a.want(a.as(carol, 1, "GET", "/api/state", ""), 200, "state")
-	if g := st["group"].(map[string]any); int64(g["id"].(float64)) != gid || len(st["circles"].([]any)) != 0 || len(st["groups"].([]any)) != 1 {
+	if g := st["group"].(map[string]any); g["name"] != "carol" || g["mine"] != true || len(st["circles"].([]any)) != 0 || len(st["groups"].([]any)) != 2 {
 		t.Fatalf("他グループが見える: %v", st["group"])
 	}
 	if cs, _ := a.s.db.listCircles(1); len(cs) != 1 || cs[0].Name != "T" || cs[0].Items[0].Purchased {
@@ -75,58 +87,103 @@ func TestOtherGroupsAreInvisible(t *testing.T) {
 	a.want(a.as(bob, 1, "POST", "/api/groups/1/invites", ""), 403, "メンバーの招待")
 	a.want(a.as(bob, 1, "PATCH", "/api/groups/1/members/2", `{"role":"owner"}`), 403, "自分をオーナーに")
 	a.want(a.as(bob, 1, "DELETE", "/api/groups/1/members/1", ""), 403, "オーナーを外す")
-	for _, m := range [][2]string{{"POST", "/api/blocks"}, {"PUT", "/api/blocks/1"}, {"DELETE", "/api/blocks/1"}, {"GET", "/api/users"}, {"POST", "/api/users/1/reset"}} {
+	for _, m := range [][2]string{{"POST", "/api/blocks"}, {"PUT", "/api/blocks/1"}, {"DELETE", "/api/blocks/1"}, {"GET", "/api/users"}, {"POST", "/api/users/1/reset"}, {"POST", "/api/invites"}, {"DELETE", "/api/invites/1"}} {
 		a.want(a.as(bob, 1, m[0], m[1], `{}`), 403, "管理者でない人の "+m[1])
 	}
 
 	// 外された人は、すぐに見られなくなる
 	a.want(a.as("tok", 1, "DELETE", "/api/groups/1/members/2", ""), 200, "外す")
 	a.want(a.as(bob, 1, "PATCH", iurl, `{"purchased":false}`), 404, "外された後")
-	a.want(a.as("tok", 1, "DELETE", "/api/groups/1/members/1", ""), 400, "最後のオーナーが抜ける")
+	a.want(a.as("tok", 1, "DELETE", "/api/groups/1/members/1", ""), 400, "自分の名前のグループから抜ける")
+	a.want(a.as(bob, gid, "DELETE", fmt.Sprintf("/api/groups/%d/members/2", gid), ""), 400, "最後のオーナーが抜ける")
 }
 
 func TestInvites(t *testing.T) {
 	a := newTestApp(t)
-	inv := a.invite("tok", 1)
-	join := func(token, name, pw string) *httptest.ResponseRecorder {
-		return a.as("", 0, "POST", "/api/join", fmt.Sprintf(`{"token":%q,"register":true,"name":%q,"password":%q}`, token, name, pw))
+	signup, group := a.signup(), a.invite("tok", 1)
+	register := func(token, name, pw string) *httptest.ResponseRecorder {
+		return a.as("", 0, "POST", "/api/register", fmt.Sprintf(`{"token":%q,"name":%q,"password":%q}`, token, name, pw))
 	}
-	a.want(join(inv, "short", "123456789"), 400, "短いパスワード")
-	a.want(join(inv, " ", "0123456789"), 400, "空の名前")
-	a.want(join(inv, "ADMIN", "0123456789"), 409, "使用済みの名前")
-	a.want(join("nope", "x", "0123456789"), 410, "無いトークン")
-	a.want(a.as("", 0, "POST", "/api/join", fmt.Sprintf(`{"token":%q}`, inv)), 401, "未ログインで参加")
-	a.want(a.as("", 0, "POST", "/api/reset", fmt.Sprintf(`{"token":%q,"password":"0123456789"}`, inv)), 410, "招待で再設定")
-	a.register(inv, "bob")
-	a.want(a.as("tok", 0, "POST", "/api/join", fmt.Sprintf(`{"token":%q}`, inv)), 200, "参加済みの人")
+	a.want(register(signup, "short", "123456789"), 400, "短いパスワード")
+	a.want(register(signup, " ", "0123456789"), 400, "空の名前")
+	a.want(register(signup, "ADMIN", "0123456789"), 409, "使用済みの名前")
+	a.want(register("nope", "x", "0123456789"), 410, "無いトークン")
+	// 2種類のリンクは、互いの代わりにならない
+	a.want(register(group, "x", "0123456789"), 410, "参加リンクで登録")
+	a.join("tok", signup, 410)
+	a.join("", group, 401)
+	for _, tok := range []string{signup, group} {
+		a.want(a.as("", 0, "POST", "/api/reset", fmt.Sprintf(`{"token":%q,"password":"0123456789"}`, tok)), 410, "別のリンクで再設定")
+	}
+
+	// 登録しただけでは、自分の名前のグループにしか入らない
+	bob := a.register("bob")
+	st := a.want(a.as(bob, 0, "GET", "/api/state", ""), 200, "state")
+	if g := st["group"].(map[string]any); g["name"] != "bob" || g["mine"] != true || g["role"] != "owner" || len(st["groups"].([]any)) != 1 {
+		t.Fatalf("登録直後のグループ: %v", st["groups"])
+	}
+	a.join(bob, group, 200)
+	a.join(bob, group, 200) // 参加済み
+	a.join("tok", group, 200)
 
 	var id, uses int64
-	a.s.db.QueryRow(`SELECT id,uses FROM invites`).Scan(&id, &uses)
+	a.s.db.QueryRow(`SELECT id,uses FROM invites WHERE token_hash=?`, tokenHash(group)).Scan(&id, &uses)
 	if uses != 1 {
 		t.Errorf("使用回数 %d", uses)
 	}
 	var raw int
-	a.s.db.QueryRow(`SELECT count(*) FROM invites WHERE token_hash=?`, inv).Scan(&raw)
+	a.s.db.QueryRow(`SELECT count(*) FROM invites WHERE token_hash IN (?,?)`, signup, group).Scan(&raw)
 	if raw != 0 {
 		t.Error("トークンがそのまま保存されている")
 	}
+	carol := a.register("carol")
+	a.want(a.as("tok", 1, "DELETE", fmt.Sprintf("/api/invites/%d", id), ""), 200, "登録リンクの取り消しでは消えない")
+	a.join(carol, group, 200)
 	a.want(a.as("tok", 1, "DELETE", fmt.Sprintf("/api/groups/1/invites/%d", id), ""), 200, "取り消し")
-	a.want(join(inv, "late", "0123456789"), 410, "取り消し後")
+	a.join(carol, group, 410)
+	a.s.db.QueryRow(`SELECT id FROM invites WHERE token_hash=?`, tokenHash(signup)).Scan(&id)
+	a.want(a.as("tok", 1, "DELETE", fmt.Sprintf("/api/invites/%d", id), ""), 200, "取り消し")
+	a.want(register(signup, "late", "0123456789"), 410, "取り消し後")
 
-	inv = a.invite("tok", 1)
+	signup = a.signup()
 	a.s.db.Exec(`UPDATE invites SET expires_at='2020-01-01T00:00:00Z'`)
-	a.want(join(inv, "late", "0123456789"), 410, "期限切れ")
-	inv = a.invite("tok", 1)
+	a.want(register(signup, "late", "0123456789"), 410, "期限切れ")
+	signup = a.signup()
 	a.s.db.Exec(`UPDATE invites SET uses=max_uses`)
-	a.want(join(inv, "late", "0123456789"), 410, "上限")
-	if us, _ := a.s.db.listUsers(); len(us) != 2 {
+	a.want(register(signup, "late", "0123456789"), 410, "上限")
+	if us, _ := a.s.db.listUsers(); len(us) != 3 {
 		t.Errorf("失敗した登録でユーザーが増えた: %v", us)
+	}
+}
+
+// 「最初のグループ」があった版の DB を開くと、管理者の名前のグループに変わる
+func TestPersonalGroupsForExistingUsers(t *testing.T) {
+	a := newTestApp(t)
+	a.seed()
+	a.register("bob")
+	a.s.db.Exec(`DELETE FROM user_groups WHERE id>1; UPDATE user_groups SET personal_of=NULL, name='最初のグループ'`)
+	check := func() {
+		t.Helper()
+		if err := a.s.db.ensurePersonalGroups(); err != nil {
+			t.Fatal(err)
+		}
+		for uid, name := range map[int64]string{1: "admin", 2: "bob"} {
+			gs, _ := a.s.db.groupsOf(uid)
+			if len(gs) != 1 || gs[0].Name != name || !gs[0].Mine || gs[0].Role != "owner" {
+				t.Fatalf("%s: %+v", name, gs)
+			}
+		}
+	}
+	check()
+	check() // 起動のたびに増えない
+	if cs, _ := a.s.db.listCircles(1); len(cs) != 1 {
+		t.Fatalf("サークルが残っていない: %+v", cs)
 	}
 }
 
 func TestPasswords(t *testing.T) {
 	a := newTestApp(t)
-	bob := a.register(a.invite("tok", 1), "bob")
+	bob := a.register("bob")
 	a.want(a.as(bob, 1, "POST", "/api/password", `{"current":"wrong","password":"new-password-1"}`), 403, "今のパスワード違い")
 	a.s.db.createSession("other", 2)
 	a.want(a.as(bob, 1, "POST", "/api/password", `{"current":"password-bob","password":"new-password-1"}`), 200, "変更")

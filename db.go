@@ -121,6 +121,7 @@ func openDB(path string, ev *Event) (*DB, error) {
 		{"circles", "event_id", "TEXT NOT NULL DEFAULT 'c109'"},
 		{"blocks", "event_id", "TEXT NOT NULL DEFAULT 'c109'"},
 		{"circles", "group_id", "INTEGER REFERENCES user_groups(id) ON DELETE CASCADE"},
+		{"user_groups", "personal_of", "INTEGER REFERENCES users(id) ON DELETE SET NULL"},
 		{"sessions", "user_id", "INTEGER REFERENCES users(id) ON DELETE CASCADE"},
 	} {
 		var n int

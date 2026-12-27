@@ -138,22 +138,22 @@
 
 <dialog id="groupDlg">
   <div class="dlg-head"><h3>グループとアカウント</h3><button id="groupClose" title="閉じる">✕</button></div>
+  <div id="linkBox" hidden>
+    <p class="help" id="linkNote"></p>
+    <div class="linkrow"><input id="linkUrl" readonly><button id="linkCopy" class="primary">コピー</button></div>
+  </div>
   <label class="grow">表示するグループ <select id="groupSel"></select></label>
-  <p class="help" id="noGroup" hidden>参加しているグループがありません。招待リンクを開くか、新しいグループを作ってください。</p>
+  <p class="help" id="noGroup" hidden>参加しているグループがありません。参加リンクを開くか、新しいグループを作ってください。</p>
   <div id="groupDetail">
     <h4>メンバー</h4>
     <ul id="memberList" class="plain"></ul>
     <div id="inviteBox">
-      <h4>招待</h4>
-      <p class="help">リンクを開いた人は誰でも参加できます。7日間、20人まで有効です。招待したい人にだけ送ってください。</p>
+      <h4>このグループへの参加リンク</h4>
+      <p class="help">登録済みの人が開くと、このグループに参加できます。7日間、20人まで有効です。</p>
       <ul id="inviteList" class="plain"></ul>
-      <button id="inviteBtn" class="primary">招待リンクを作る</button>
+      <button id="inviteBtn" class="primary">参加リンクを作る</button>
     </div>
     <div class="dlg-actions"><button id="groupRename">グループ名を変える</button><button id="groupLeave">グループを抜ける</button></div>
-  </div>
-  <div id="linkBox" hidden>
-    <p class="help" id="linkNote"></p>
-    <div class="linkrow"><input id="linkUrl" readonly><button id="linkCopy" class="primary">コピー</button></div>
   </div>
   <h4>新しいグループ</h4>
   <form id="groupNew" class="linkrow"><input name="name" maxlength="30" required placeholder="グループ名"><button>作る</button></form>
@@ -164,7 +164,12 @@
       <button>変更する</button>
     </form>
   </details>
-  <details id="adminBox" hidden><summary>管理: ユーザー一覧</summary>
+  <details id="adminBox" hidden><summary>管理: ユーザーの登録と一覧</summary>
+    <h4>ユーザー登録リンク</h4>
+    <p class="help">開いた人がアカウントを作れます。グループには入りません。7日間、20人まで有効です。登録してほしい人にだけ送ってください。</p>
+    <ul id="signupList" class="plain"></ul>
+    <button id="signupBtn" class="primary">登録リンクを作る</button>
+    <h4>ユーザー</h4>
     <p class="help">パスワードを忘れた人には、再設定リンク(24時間、1回だけ有効)を作って本人に送ってください。</p>
     <ul id="userList" class="plain"></ul>
   </details>

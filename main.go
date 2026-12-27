@@ -69,6 +69,9 @@ func main() {
 	} else if created {
 		log.Printf("管理者 %q を作りました。COMAP_PASSWORD のパスワードでログインしてください", *admin)
 	}
+	if err := db.ensurePersonalGroups(); err != nil {
+		log.Fatal(err)
+	}
 	if n, err := db.seedBlocks(); err != nil {
 		log.Fatal(err)
 	} else if n > 0 {
@@ -131,7 +134,8 @@ func (s *Server) routes() http.Handler {
 	mux.HandleFunc("GET /join", func(w http.ResponseWriter, r *http.Request) { s.page(w, "web/join.html") })
 	mux.HandleFunc("POST /api/login", s.apiLogin)
 	mux.HandleFunc("POST /api/invite", s.apiInviteInfo)
-	mux.HandleFunc("POST /api/join", s.apiJoin)
+	mux.HandleFunc("POST /api/register", s.apiRegister)
+	mux.HandleFunc("POST /api/join", s.withAPIAuth(s.apiJoin))
 	mux.HandleFunc("POST /api/reset", s.apiResetPassword)
 	mux.Handle("GET /static/", http.StripPrefix("/static/", http.FileServerFS(static)))
 
@@ -160,6 +164,8 @@ func (s *Server) routes() http.Handler {
 	mux.HandleFunc("POST /api/groups/{id}/invites", s.inGroup(true, s.apiCreateInvite))
 	mux.HandleFunc("DELETE /api/groups/{id}/invites/{iid}", s.inGroup(true, s.apiDeleteInvite))
 	mux.HandleFunc("GET /api/users", s.withAdmin(s.apiUsers))
+	mux.HandleFunc("POST /api/invites", s.withAdmin(s.apiCreateSignup))
+	mux.HandleFunc("DELETE /api/invites/{iid}", s.withAdmin(s.apiDeleteSignup))
 	mux.HandleFunc("POST /api/users/{uid}/reset", s.withAdmin(s.apiCreateReset))
 
 	return mux

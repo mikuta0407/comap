@@ -33,6 +33,7 @@ type Group struct {
 	ID   int64  `json:"id"`
 	Name string `json:"name"`
 	Role string `json:"role"` // 自分の役割: owner / member
+	Mine bool   `json:"mine"` // 登録時に作られる、自分の名前のグループ
 }
 
 type Member struct {
@@ -67,7 +68,7 @@ CREATE TABLE IF NOT EXISTS members(
   role TEXT NOT NULL DEFAULT 'member',
   PRIMARY KEY(group_id, user_id)
 );
--- group_id があれば招待、user_id があればその人のパスワード再設定
+-- group_id があればグループへの参加、user_id があればその人のパスワード再設定、どちらも無ければユーザー登録
 CREATE TABLE IF NOT EXISTS invites(
   id INTEGER PRIMARY KEY AUTOINCREMENT,
   token_hash TEXT NOT NULL UNIQUE,
@@ -148,6 +149,54 @@ func utcNow() string { return time.Now().UTC().Format(time.RFC3339) }
 
 /* ---- ユーザー ---- */
 
+// ensurePersonalGroups は、自分の名前のグループを持たないユーザーに作る。
+// この仕組みができる前の「最初のグループ」は、作った管理者の名前のグループに変える。
+func (db *DB) ensurePersonalGroups() error {
+	tx, err := db.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if _, err := tx.Exec(`UPDATE user_groups SET personal_of=u.id, name=u.name FROM users u
+		WHERE user_groups.id=(SELECT min(id) FROM user_groups) AND user_groups.name='最初のグループ' AND user_groups.personal_of IS NULL
+		AND u.id=(SELECT min(id) FROM users) AND u.admin
+		AND EXISTS(SELECT 1 FROM members m WHERE m.group_id=user_groups.id AND m.user_id=u.id AND m.role='owner')
+		AND NOT EXISTS(SELECT 1 FROM user_groups p WHERE p.personal_of=u.id)`); err != nil {
+		return err
+	}
+	rows, err := tx.Query(`SELECT id,name FROM users WHERE id NOT IN (SELECT personal_of FROM user_groups WHERE personal_of IS NOT NULL)`)
+	if err != nil {
+		return err
+	}
+	var missing []User
+	for rows.Next() {
+		var u User
+		if err := rows.Scan(&u.ID, &u.Name); err != nil {
+			rows.Close()
+			return err
+		}
+		missing = append(missing, u)
+	}
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	for _, u := range missing {
+		if err := insertPersonalGroup(tx, u.ID, u.Name); err != nil {
+			return err
+		}
+	}
+	return tx.Commit()
+}
+
+func insertPersonalGroup(tx *sql.Tx, uid int64, name string) error {
+	gid, err := insertGroup(tx, name, uid)
+	if err != nil {
+		return err
+	}
+	_, err = tx.Exec(`UPDATE user_groups SET personal_of=? WHERE id=?`, uid, gid)
+	return err
+}
+
 // bootstrap は、ユーザーが1人もいなければ最初の管理者とグループを作り、
 // ユーザーの区別が無かった頃のリストをそのグループに引き継ぐ。
 func (db *DB) bootstrap(name, password string) (created bool, err error) {
@@ -173,8 +222,8 @@ func (db *DB) bootstrap(name, password string) (created bool, err error) {
 	if err != nil {
 		return false, err
 	}
-	gid, err := insertGroup(tx, "最初のグループ", uid)
-	if err != nil {
+	var gid int64
+	if err := tx.QueryRow(`SELECT id FROM user_groups WHERE personal_of=?`, uid).Scan(&gid); err != nil {
 		return false, err
 	}
 	if _, err := tx.Exec(`UPDATE circles SET group_id=? WHERE group_id IS NULL`, gid); err != nil {
@@ -183,6 +232,7 @@ func (db *DB) bootstrap(name, password string) (created bool, err error) {
 	return true, tx.Commit()
 }
 
+// insertUser はユーザーと、その人の名前のグループを作る
 func insertUser(tx *sql.Tx, name, password string, admin bool) (int64, error) {
 	var n int
 	if err := tx.QueryRow(`SELECT count(*) FROM users WHERE name=?`, name).Scan(&n); err != nil {
@@ -196,7 +246,11 @@ func insertUser(tx *sql.Tx, name, password string, admin bool) (int64, error) {
 	if err != nil {
 		return 0, err
 	}
-	return res.LastInsertId()
+	uid, err := res.LastInsertId()
+	if err != nil {
+		return 0, err
+	}
+	return uid, insertPersonalGroup(tx, uid, name)
 }
 
 func (db *DB) login(name, password string) (uid int64, ok bool) {
@@ -272,8 +326,8 @@ func (db *DB) createGroup(name string, owner int64) (int64, error) {
 }
 
 func (db *DB) groupsOf(uid int64) ([]Group, error) {
-	rows, err := db.Query(`SELECT g.id,g.name,m.role FROM members m JOIN user_groups g ON g.id=m.group_id
-		WHERE m.user_id=? ORDER BY g.id`, uid)
+	rows, err := db.Query(`SELECT g.id,g.name,m.role,coalesce(g.personal_of=m.user_id,0) AS mine FROM members m JOIN user_groups g ON g.id=m.group_id
+		WHERE m.user_id=? ORDER BY mine DESC,g.id`, uid)
 	if err != nil {
 		return nil, err
 	}
@@ -281,7 +335,7 @@ func (db *DB) groupsOf(uid int64) ([]Group, error) {
 	out := []Group{}
 	for rows.Next() {
 		var g Group
-		if err := rows.Scan(&g.ID, &g.Name, &g.Role); err != nil {
+		if err := rows.Scan(&g.ID, &g.Name, &g.Role, &g.Mine); err != nil {
 			return nil, err
 		}
 		out = append(out, g)
@@ -322,13 +376,21 @@ func (db *DB) renameGroup(gid int64, name string) error {
 	return err
 }
 
-// changeMember は役割を変える。role が空なら外す。オーナーが1人もいなくなる変更はできない。
+// changeMember は役割を変える。role が空なら外す。オーナーが1人もいなくなる変更と、
+// 自分の名前のグループの持ち主を変える・外すことはできない。
 func (db *DB) changeMember(gid, uid int64, role string) error {
 	tx, err := db.Begin()
 	if err != nil {
 		return err
 	}
 	defer tx.Rollback()
+	var mine bool
+	if err := tx.QueryRow(`SELECT count(*) FROM user_groups WHERE id=? AND personal_of=?`, gid, uid).Scan(&mine); err != nil {
+		return err
+	}
+	if mine {
+		return badRequest{errors.New("自分の名前のグループからは抜けられません")}
+	}
 	var res sql.Result
 	if role == "" {
 		res, err = tx.Exec(`DELETE FROM members WHERE group_id=? AND user_id=?`, gid, uid)
@@ -351,10 +413,10 @@ func (db *DB) changeMember(gid, uid int64, role string) error {
 	return tx.Commit()
 }
 
-/* ---- 招待とパスワード再設定 ---- */
+/* ---- 登録・参加・パスワード再設定のリンク ---- */
 
 // createInvite はリンク用のトークンを返す。DB にはハッシュだけを残すので、後から表示はできない。
-// gid を渡すとグループへの招待、uid を渡すとその人のパスワード再設定になる。
+// gid を渡すとグループへの参加、uid を渡すとその人のパスワード再設定、どちらも無ければユーザー登録になる。
 func (db *DB) createInvite(gid, uid, by *int64) (token, expires string, err error) {
 	token = newToken()
 	life, uses := inviteDays*24*time.Hour, inviteMaxUses
@@ -374,6 +436,7 @@ type inviteInfo struct {
 	id        int64
 	groupID   *int64
 	userID    *int64
+	Kind      string `json:"kind"` // register / join / reset
 	GroupName string `json:"group,omitempty"`
 	UserName  string `json:"user,omitempty"` // パスワードを再設定する人
 }
@@ -391,38 +454,63 @@ func findInvite(q rowQuerier, token string) (*inviteInfo, error) {
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, errInvite
 	}
+	switch {
+	case i.userID != nil:
+		i.Kind = "reset"
+	case i.groupID != nil:
+		i.Kind = "join"
+	default:
+		i.Kind = "register"
+	}
 	return &i, err
 }
 
-// acceptInvite は招待を使う。uid が 0 なら新しいユーザーを登録してから参加する。
-func (db *DB) acceptInvite(token string, uid int64, name, password string) (int64, int64, error) {
+// useInvite は、種類の合うリンクを確かめて fn を実行する。fn が true を返したら1人分を使ったと数える。
+func (db *DB) useInvite(token, kind string, fn func(*sql.Tx, *inviteInfo) (bool, error)) error {
 	tx, err := db.Begin()
 	if err != nil {
-		return 0, 0, err
+		return err
 	}
 	defer tx.Rollback()
 	inv, err := findInvite(tx, token)
 	if err != nil {
-		return 0, 0, err
+		return err
 	}
-	if inv.groupID == nil {
-		return 0, 0, errInvite
+	if inv.Kind != kind {
+		return errInvite
 	}
-	if uid == 0 {
-		if uid, err = insertUser(tx, name, password, false); err != nil {
-			return 0, 0, err
-		}
-	}
-	res, err := tx.Exec(`INSERT OR IGNORE INTO members(group_id,user_id,role) VALUES(?,?,'member')`, *inv.groupID, uid)
+	used, err := fn(tx, inv)
 	if err != nil {
-		return 0, 0, err
+		return err
 	}
-	if n, _ := res.RowsAffected(); n > 0 { // 参加済みの人が開き直しても回数は減らさない
+	if used {
 		if _, err := tx.Exec(`UPDATE invites SET uses=uses+1 WHERE id=?`, inv.id); err != nil {
-			return 0, 0, err
+			return err
 		}
 	}
-	return uid, *inv.groupID, tx.Commit()
+	return tx.Commit()
+}
+
+func (db *DB) register(token, name, password string) (uid int64, err error) {
+	err = db.useInvite(token, "register", func(tx *sql.Tx, _ *inviteInfo) (bool, error) {
+		uid, err = insertUser(tx, name, password, false)
+		return true, err
+	})
+	return uid, err
+}
+
+// join は参加したグループを返す。参加済みの人が開き直しても人数には数えない。
+func (db *DB) join(token string, uid int64) (gid int64, err error) {
+	err = db.useInvite(token, "join", func(tx *sql.Tx, inv *inviteInfo) (bool, error) {
+		gid = *inv.groupID
+		res, err := tx.Exec(`INSERT OR IGNORE INTO members(group_id,user_id,role) VALUES(?,?,'member')`, gid, uid)
+		if err != nil {
+			return false, err
+		}
+		n, err := res.RowsAffected()
+		return n > 0, err
+	})
+	return gid, err
 }
 
 func (db *DB) resetPassword(token, password string) (int64, error) {
@@ -435,7 +523,7 @@ func (db *DB) resetPassword(token, password string) (int64, error) {
 	if err != nil {
 		return 0, err
 	}
-	if inv.userID == nil {
+	if inv.Kind != "reset" {
 		return 0, errInvite
 	}
 	if err := setPassword(tx, *inv.userID, password, ""); err != nil {
@@ -448,9 +536,10 @@ func (db *DB) resetPassword(token, password string) (int64, error) {
 	return *inv.userID, tx.Commit()
 }
 
-func (db *DB) listInvites(gid int64) ([]Invite, error) {
+// listInvites はグループへの参加リンクを返す。gid が nil なら登録リンクを返す。
+func (db *DB) listInvites(gid *int64) ([]Invite, error) {
 	rows, err := db.Query(`SELECT i.id,coalesce(u.name,''),i.expires_at,i.uses FROM invites i LEFT JOIN users u ON u.id=i.created_by
-		WHERE i.group_id=? AND i.uses<i.max_uses AND julianday(i.expires_at) > julianday('now') ORDER BY i.id`, gid)
+		WHERE i.group_id IS ? AND i.user_id IS NULL AND i.uses<i.max_uses AND julianday(i.expires_at) > julianday('now') ORDER BY i.id`, gid)
 	if err != nil {
 		return nil, err
 	}
@@ -466,7 +555,7 @@ func (db *DB) listInvites(gid int64) ([]Invite, error) {
 	return out, rows.Err()
 }
 
-func (db *DB) deleteInvite(gid, id int64) error {
-	_, err := db.Exec(`DELETE FROM invites WHERE id=? AND group_id=?`, id, gid)
+func (db *DB) deleteInvite(gid *int64, id int64) error {
+	_, err := db.Exec(`DELETE FROM invites WHERE id=? AND group_id IS ? AND user_id IS NULL`, id, gid)
 	return err
 }
