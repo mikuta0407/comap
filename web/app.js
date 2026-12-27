@@ -1494,6 +1494,45 @@ $('#miPrint').onclick = () => {
   setTimeout(() => window.print(), 100);
 };
 
+// リストに出ているもの(日・絞り込み・並び順)を、品目ごとに1行で書き出す
+function listCSV(cs) {
+  const cell = (v) => {
+    let s = String(v ?? '');
+    if (typeof v === 'string' && /^[=+\-@\t\r]/.test(s)) s = "'" + s; // 表計算ソフトに数式として実行させない
+    return /[",\r\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
+  };
+  const rows = [['日', 'スペース', 'サークル名', '分類', '依頼者', '完了', '品目', '単価', '数量', '小計', '品目の依頼者', '購入', 'メモ']];
+  if (state.all) rows[0].push('グループ');
+  for (const c of cs) {
+    const byItem = c.memo_mode === 'items';
+    for (const it of byItem && c.items.length ? c.items : [null]) {
+      const row = [c.day, spaceStr(c), c.name, catOf(c).label, c.requester, circleDone(c) ? '済' : ''];
+      if (it) row.push(it.name, it.price, it.qty, it.price * it.qty, it.requester, it.purchased ? '済' : '');
+      else row.push('', '', '', '', '', '');
+      row.push(byItem ? '' : c.note);
+      if (state.all) row.push(groupName(c.group_id));
+      rows.push(row);
+    }
+  }
+  return '\ufeff' + rows.map((r) => r.map(cell).join(',') + '\r\n').join(''); // BOM が無いと Excel で文字化けする
+}
+function exportCSV() {
+  menu.hidden = true;
+  const cs = listCircles();
+  const range = cur.allDays ? '全日' : `${cur.day}日目`;
+  if (!cs.length) { toast(`${range}: 書き出すサークルがありません`); return; }
+  saveFile(new Blob([listCSV(cs)], { type: 'text/csv;charset=utf-8' }), `comap_${state.event.id}_${cur.allDays ? 'all' : 'day' + cur.day}.csv`);
+  toast(`${range}の${cs.length}サークルを CSV に書き出しました`, true);
+}
+function saveFile(blob, name) {
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(blob);
+  a.download = name;
+  a.click();
+  setTimeout(() => URL.revokeObjectURL(a.href), 5000);
+}
+$('#miCSV').onclick = $('#listCSVBtn').onclick = exportCSV;
+
 /* ================= グループとアカウント ================= */
 const groupDlg = $('#groupDlg');
 function groupLabel(g) { return g.name + (g.mine ? '(自分)' : ''); }
@@ -1727,13 +1766,7 @@ $('#miExport').onclick = async () => {
   ctx.font = 'bold 44px sans-serif';
   ctx.fillStyle = '#1a202c';
   ctx.fillText(`${state.event.name} ${cur.day}日目 ${mapLabel}`, 24, 54);
-  canvas.toBlob((blob) => {
-    const a = document.createElement('a');
-    a.href = URL.createObjectURL(blob);
-    a.download = `comap_${state.event.id}_day${cur.day}_${cur.map}.png`;
-    a.click();
-    setTimeout(() => URL.revokeObjectURL(a.href), 5000);
-  }, 'image/png');
+  canvas.toBlob((blob) => saveFile(blob, `comap_${state.event.id}_day${cur.day}_${cur.map}.png`), 'image/png');
 };
 
 /* ================= 全体描画 ================= */

@@ -88,6 +88,7 @@ main{flex:1;min-height:0;display:flex;flex-direction:column}
 #listview{flex:1;min-height:0;overflow-y:auto;padding:.5rem .7rem 4rem}
 .listctl{display:flex;align-items:center;gap:.7rem;margin-bottom:.4rem}
 #listAddBtn{margin-left:auto;border:none;background:var(--accent);border-radius:7px;padding:.3rem .8rem;font-weight:700;cursor:pointer}
+#listCSVBtn{border:1px solid var(--line);background:#fff;color:var(--ink);border-radius:7px;padding:.35rem .7rem;cursor:pointer;font-size:.85rem}
 table.ls{width:100%;border-collapse:collapse;background:#fff;border-radius:10px;overflow:hidden;font-size:.86rem}
 table.ls th{background:var(--dark);color:#fff;padding:.4rem .5rem;text-align:left;font-size:.78rem;white-space:nowrap}
 table.ls td{border-bottom:1px solid var(--line);padding:.35rem .5rem;vertical-align:top}
