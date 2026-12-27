@@ -1,0 +1,12 @@
+.git
+.gitignore
+.playwright-mcp
+comap
+data
+ref
+tools
+Dockerfile
+docker-compose*.yml
+.env
+*.md
+shot-*.png

@@ -1,0 +1,201 @@
+<!doctype html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no">
+<title>comap {{EVENT}}</title>
+<link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><rect width='100' height='100' rx='18' fill='%231a202c'/><text x='50' y='72' font-size='60' text-anchor='middle' fill='%23ed8936' font-family='sans-serif' font-weight='bold'>C</text></svg>">
+<link rel="stylesheet" href="/static/app.css">
+</head>
+<body>
+<header id="topbar">
+  <div class="brand">comap <span>{{EVENT}}</span></div>
+  <nav class="days" id="dayNav"></nav>
+  <nav class="views">
+    <button id="viewMapBtn" class="on">地図</button>
+    <button id="viewListBtn">リスト</button>
+  </nav>
+  <div class="menu-wrap">
+    <button id="menuBtn" title="メニュー">☰</button>
+    <div id="menu" hidden>
+      <button id="miGroup">グループ: <b id="groupName"></b></button>
+      <button id="miImport">一括インポート</button>
+      <button id="miExport">地図PNG書き出し</button>
+      <button id="miPrint">リスト印刷</button>
+      <button id="miView">表示設定(地図の濃さ・文字)</button>
+      <button id="miPosEdit">位置編集モード</button>
+      <button id="miCalib">ブロック調整モード</button>
+      <button id="miLogout">ログアウト</button>
+    </div>
+  </div>
+</header>
+
+<div id="filterbar">
+  <div class="cats" id="catChips"></div>
+  <select id="reqFilter"><option value="">依頼者: 全員</option></select>
+  <label class="toggle"><input type="checkbox" id="hideDone">完了を隠す</label>
+</div>
+
+<div id="syncBar" role="status" hidden></div>
+
+<main>
+  <section id="mapview">
+    <div class="maptabs" id="mapTabs"></div>
+    <div id="unplaced" hidden></div>
+    <div id="calibHint" hidden>ブロック調整モード: 空き領域をドラッグでブロック枠を作成 / 枠クリックで編集・削除 / 右下の□で大きさ変更</div>
+    <div id="posHint" hidden>位置編集モード: マーカーやラベルをドラッグで移動 / 終わったらメニューからオフにする</div>
+    <div id="mapwrap">
+      <svg id="mapsvg" preserveAspectRatio="xMidYMid meet"></svg>
+      <div id="mapMsg" hidden></div>
+      <div id="placeHint" hidden></div>
+    </div>
+    <div id="viewSettings" hidden>
+      <div class="vs-head"><b>表示設定</b><button id="viewClose" title="閉じる">✕</button></div>
+      <label>地図の濃さ <span id="setOpacityVal"></span><input id="setOpacity" type="range" min="10" max="100" step="5"></label>
+      <label>文字サイズ <span id="setLabelVal"></span><input id="setLabel" type="range" min="20" max="80" step="2"></label>
+      <button id="viewReset">標準に戻す</button>
+    </div>
+    <button id="addBtn" title="サークル追加">＋</button>
+  </section>
+
+  <section id="listview" hidden>
+    <div class="listctl">
+      <label class="toggle"><input type="checkbox" id="allDays">全日表示</label>
+      <select id="sortSel">
+        <option value="space">スペース順</option>
+        <option value="cat">分類順</option>
+      </select>
+      <button id="listAddBtn">＋ 追加</button>
+    </div>
+    <div id="listBody"></div>
+    <div id="totals"></div>
+  </section>
+</main>
+
+<aside id="panel" hidden>
+  <div class="panel-head">
+    <h2 id="panelTitle">サークル</h2>
+    <button type="button" id="panelAddBtn">＋ 新規追加</button>
+    <button id="panelClose">✕</button>
+  </div>
+  <form id="circleForm">
+    <div class="row">
+      <label>日
+        <select name="day"></select>
+      </label>
+      <label>スペース
+        <span class="space-inputs">
+          <select name="area"></select>
+          <input name="block" placeholder="ア" size="2" maxlength="3">
+          <input name="num" type="number" min="1" max="999" placeholder="01" class="numin">
+          <select name="side"><option value="">-</option><option value="a">a</option><option value="b">b</option></select>
+        </span>
+      </label>
+    </div>
+    <label>サークル名 <input name="name" required placeholder="サークル名"></label>
+    <div class="catpick" id="catPick"></div>
+    <label>依頼者(お使い時など) <input name="requester" list="reqList" placeholder="(なし)"></label>
+    <datalist id="reqList"></datalist>
+
+    <div class="memoswitch">
+      <label><input type="radio" name="memo_mode" value="items">アイテムリスト</label>
+      <label><input type="radio" name="memo_mode" value="memo">メモ1つ</label>
+    </div>
+    <div id="itemsEditor">
+      <div id="itemRows"></div>
+      <button type="button" id="addItemRow">＋ 行を追加</button>
+    </div>
+    <label id="noteWrap">メモ <textarea name="note" rows="3" placeholder="新刊+既刊 など"></textarea></label>
+
+    <div class="donectl">
+      <span>購入完了:</span>
+      <label><input type="radio" name="done_override" value="auto">自動</label>
+      <label><input type="radio" name="done_override" value="done">完了</label>
+      <label><input type="radio" name="done_override" value="undone">未完了</label>
+    </div>
+
+    <div class="panel-actions">
+      <button type="submit" class="primary">保存</button>
+      <button type="button" id="resetPosBtn">自動配置に戻す</button>
+      <button type="button" id="deleteBtn" class="danger">削除</button>
+    </div>
+  </form>
+</aside>
+
+<dialog id="importDlg">
+  <h3>一括インポート</h3>
+  <p class="help">1行1サークル、タブまたはカンマ区切り:<br>
+  <code>日, スペース, サークル名, 分類, 依頼者, メモ</code><br>
+  例: <code>1&#9;<span id="importExample"></span>&#9;サンプル&#9;絶対&#9;&#9;新刊</code><br>
+  分類: 絶対 / できれば / もしあれば / 見送り / お使い / 通販・DLあり(省略=できれば)</p>
+  <textarea id="importText" rows="10"></textarea>
+  <div class="dlg-actions">
+    <button id="importRun" class="primary">取り込み</button>
+    <button id="importCancel">閉じる</button>
+  </div>
+  <pre id="importResult"></pre>
+</dialog>
+
+<dialog id="groupDlg">
+  <div class="dlg-head"><h3>グループとアカウント</h3><button id="groupClose" title="閉じる">✕</button></div>
+  <label class="grow">表示するグループ <select id="groupSel"></select></label>
+  <p class="help" id="noGroup" hidden>参加しているグループがありません。招待リンクを開くか、新しいグループを作ってください。</p>
+  <div id="groupDetail">
+    <h4>メンバー</h4>
+    <ul id="memberList" class="plain"></ul>
+    <div id="inviteBox">
+      <h4>招待</h4>
+      <p class="help">リンクを開いた人は誰でも参加できます。7日間、20人まで有効です。招待したい人にだけ送ってください。</p>
+      <ul id="inviteList" class="plain"></ul>
+      <button id="inviteBtn" class="primary">招待リンクを作る</button>
+    </div>
+    <div class="dlg-actions"><button id="groupRename">グループ名を変える</button><button id="groupLeave">グループを抜ける</button></div>
+  </div>
+  <div id="linkBox" hidden>
+    <p class="help" id="linkNote"></p>
+    <div class="linkrow"><input id="linkUrl" readonly><button id="linkCopy" class="primary">コピー</button></div>
+  </div>
+  <h4>新しいグループ</h4>
+  <form id="groupNew" class="linkrow"><input name="name" maxlength="30" required placeholder="グループ名"><button>作る</button></form>
+  <details id="pwBox"><summary>パスワードを変える(<span id="meName"></span>)</summary>
+    <form id="pwForm">
+      <input type="password" name="current" required placeholder="今のパスワード" autocomplete="current-password">
+      <input type="password" name="password" required minlength="10" placeholder="新しいパスワード(10文字以上)" autocomplete="new-password">
+      <button>変更する</button>
+    </form>
+  </details>
+  <details id="adminBox" hidden><summary>管理: ユーザー一覧</summary>
+    <p class="help">パスワードを忘れた人には、再設定リンク(24時間、1回だけ有効)を作って本人に送ってください。</p>
+    <ul id="userList" class="plain"></ul>
+  </details>
+</dialog>
+
+<dialog id="blockDlg">
+  <h3>ブロック枠</h3>
+  <form id="blockForm" method="dialog">
+    <label>ブロック名 <input name="block" size="3" maxlength="3" placeholder="ア" required></label>
+    <div class="row">
+      <label>開始番号 <input name="nfrom" type="number" value="1" min="1" class="numin"></label>
+      <label>終了番号 <input name="nto" type="number" value="32" min="1" class="numin"></label>
+      <label>段数 <input name="rows" type="number" min="1" placeholder="自動" class="numin" title="この枠にある縦の段数。島が番号帯の一部だけのとき指定(空=自動)"></label>
+    </div>
+    <div class="row">
+      <label>向き
+        <select name="orient"><option value="v">縦(列)</option><option value="h">横(行)</option><option value="d">斜め(左下→右上)</option></select>
+      </label>
+      <label class="toggle"><input type="checkbox" name="flip">番号の並びを反転</label>
+    </div>
+    <p class="help">番号は「開始が右下→上へ→折り返して左を下へ」の想定。ズレたら反転か、各サークルをドラッグで微調整。</p>
+    <div class="dlg-actions">
+      <button value="save" class="primary">保存</button>
+      <button value="delete" class="danger" id="blockDeleteBtn">削除</button>
+      <button value="cancel">キャンセル</button>
+    </div>
+  </form>
+</dialog>
+
+<div id="toast" role="alert" popover="manual"></div>
+
+<script src="/static/app.js"></script>
+</body>
+</html>

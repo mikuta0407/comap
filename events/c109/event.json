@@ -1,0 +1,40 @@
+{
+  "name": "C109",
+  "days": ["12/29(火)", "12/30(水)", "12/31(木)"],
+  "areas": [
+    {"name": "東", "block_case": "upper"},
+    {"name": "西"},
+    {"name": "南", "block_case": "lower"}
+  ],
+  "example": "東ア01a",
+  "maps": [
+    {
+      "id": "e123", "label": "東1-3", "area": "東", "image": "e123.png",
+      "source": {
+        "url": "https://www.comiket.co.jp/info-a/C109/C109Map_e123_B4.pdf", "dpi": 200,
+        "sha256": "3d9d2bc671d7042adcee4d4e28639f62e29437959aba3300ca85335ef3d85e44"
+      }
+    },
+    {
+      "id": "e7", "label": "東7", "area": "東", "image": "e7.png",
+      "source": {
+        "url": "https://www.comiket.co.jp/info-a/C109/C109Map_e7_B4.pdf", "dpi": 200,
+        "sha256": "7a14b19063b4bc65e14fac080a6683f93983fbc5893b2b98e7311f3d338d90df"
+      }
+    },
+    {
+      "id": "s12", "label": "南1-2", "area": "南", "image": "s12.png",
+      "source": {
+        "url": "https://www.comiket.co.jp/info-a/C109/C109Map_s12_B4.pdf", "dpi": 200,
+        "sha256": "4b20c0f0cb7619cf46660f8551fde606fa245c0809d9641aa2a38f00e995401a"
+      }
+    },
+    {
+      "id": "w12", "label": "西1-2", "area": "西", "image": "w12.png",
+      "source": {
+        "url": "https://www.comiket.co.jp/info-a/C109/C109Map_w12_B4.pdf", "dpi": 200,
+        "sha256": "4606430b8b3c8fea6158e0e0e93881c1bff84886eeca69c699073e210a976b4e"
+      }
+    }
+  ]
+}

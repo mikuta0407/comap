@@ -1,0 +1,7 @@
+data/
+/comap
+/ref/
+docker-compose.override.yml
+shot-*.png
+.playwright-mcp/
+.env

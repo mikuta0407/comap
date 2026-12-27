@@ -1,0 +1,1527 @@
+'use strict';
+
+/* ================= 基本 ================= */
+const $ = (s) => document.querySelector(s);
+const SVGNS = 'http://www.w3.org/2000/svg';
+
+const CATS = {
+  must:   { label: '絶対',     color: '#e53935', fg: '#fff' },
+  want:   { label: 'できれば', color: '#fb8c00', fg: '#fff' },
+  maybe:  { label: 'もしあれば', color: '#fbc02d', fg: '#4a3b00' },
+  skip:   { label: '見送り',   color: '#90a4ae', fg: '#fff' },
+  errand: { label: 'お使い',   color: '#8e24aa', fg: '#fff' },
+  online: { label: '通販・DLあり', color: '#00897b', fg: '#fff' }, // 会場で買わないので地図には出さない
+};
+function catOf(c) { return CATS[c.category] || CATS.want; }
+function onMap(c) { return c.category !== 'online'; }
+const CAT_KEYS = Object.keys(CATS);
+const CAT_ORDER = { must: 0, errand: 1, want: 2, maybe: 3, online: 4, skip: 5 };
+
+let state = { me: {}, groups: [], group: null, event: {}, maps: [], areas: [], circles: [], blocks: [], days: [] };
+let mapImages = {}; // map_id -> {img, w, h, ok}
+let cur = {
+  day: 1, map: '', group: 0, view: 'map',
+  cats: new Set(CAT_KEYS), requester: '', hideDone: false,
+  calib: false, posEdit: false, sel: null, placing: null, allDays: false, sort: 'space',
+};
+const VIEW_DEFAULTS = { mapOpacity: 55, labelSize: 36 }; // 地図の濃さ(%)、ラベルの文字サイズ
+Object.assign(cur, VIEW_DEFAULTS);
+let vbByMap = {}; // map_id -> viewBox
+let vb = null;
+
+function esc(s) {
+  return String(s ?? '').replace(/[&<>"']/g, (c) => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+}
+function elt(name, attrs = {}, text) {
+  const el = document.createElementNS(SVGNS, name);
+  for (const [k, v] of Object.entries(attrs)) el.setAttribute(k, v);
+  if (text !== undefined) el.textContent = text;
+  return el;
+}
+function pad2(n) { return String(n).padStart(2, '0'); }
+function spaceStr(c) { return `${c.area}${c.block}${pad2(c.num)}${c.side || ''}`; }
+
+let toastTimer = 0;
+function toast(msg, ok = false) {
+  const el = $('#toast');
+  el.classList.toggle('ok', ok);
+  el.textContent = msg;
+  // 開いているダイアログより手前に出すため、毎回最前面に出し直す
+  if (el.matches(':popover-open')) el.hidePopover();
+  el.showPopover();
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => el.hidePopover(), 5000);
+}
+
+const API_TIMEOUT = 15000;
+let mutSeq = 0;       // 更新系APIの開始・終了ごとに増える(同期の応答が古くないかの判定用)
+let stateETag = null;
+// 見ているグループ。タブごとに違うグループを開けるよう、毎回サーバーに伝える
+function groupHeader() { return cur.group ? { 'X-Comap-Group': String(cur.group) } : {}; }
+// 失敗時は例外を投げる。e.status は HTTPステータス、通信できなかった場合は 0
+async function api(method, url, body, opts = {}) {
+  const mutating = method !== 'GET';
+  const fail = (msg, status) => {
+    if (!opts.quiet) toast('エラー: ' + msg);
+    return Object.assign(new Error(msg), { status });
+  };
+  if (mutating) mutSeq++;
+  try {
+    let res;
+    try {
+      res = await fetch(url, {
+        method,
+        headers: { 'Content-Type': 'application/json', ...groupHeader() },
+        body: body !== undefined ? JSON.stringify(body) : undefined,
+        signal: AbortSignal.timeout(API_TIMEOUT),
+      });
+    } catch (e) {
+      throw fail('通信できませんでした。電波の良い場所でやり直してください', 0);
+    }
+    if (res.status === 401) { location.href = '/login'; throw fail('ログインし直してください', 401); }
+    if (!res.ok) {
+      const d = await res.json().catch(() => ({}));
+      throw fail(d.error || String(res.status), res.status);
+    }
+    try {
+      return await res.json();
+    } catch (e) {
+      throw fail('応答を受け取れませんでした', 0);
+    }
+  } finally {
+    if (mutating) { mutSeq++; stateETag = null; }
+  }
+}
+
+function savePrefs() {
+  try {
+    localStorage.setItem('comap_prefs', JSON.stringify({
+      day: cur.day, map: cur.map, group: cur.group, view: cur.view, cats: [...cur.cats], knownCats: CAT_KEYS,
+      requester: cur.requester, hideDone: cur.hideDone, allDays: cur.allDays, sort: cur.sort,
+      mapOpacity: cur.mapOpacity, labelSize: cur.labelSize,
+    }));
+  } catch (e) {}
+}
+function loadPrefs() {
+  try {
+    const p = JSON.parse(localStorage.getItem('comap_prefs') || 'null');
+    if (!p) return;
+    if (p.day >= 1) cur.day = p.day;
+    if (p.map) cur.map = p.map;
+    if (p.group) cur.group = p.group;
+    if (p.view) cur.view = p.view;
+    if (Array.isArray(p.cats)) {
+      // 設定を保存した後に増えた分類は、表示する側に倒す
+      const known = p.knownCats || ['must', 'want', 'maybe', 'skip', 'errand'];
+      cur.cats = new Set(CAT_KEYS.filter((k) => p.cats.includes(k) || !known.includes(k)));
+    }
+    cur.requester = p.requester || '';
+    cur.hideDone = !!p.hideDone;
+    cur.allDays = !!p.allDays;
+    cur.sort = p.sort || 'space';
+    if (p.mapOpacity >= 10 && p.mapOpacity <= 100) cur.mapOpacity = p.mapOpacity;
+    if (p.labelSize >= 20 && p.labelSize <= 80) cur.labelSize = p.labelSize;
+  } catch (e) {}
+}
+
+/* ================= 配置計算 ================= */
+function mapArea(mapId) {
+  const m = state.maps.find((m) => m.id === mapId);
+  return m ? m.area : '';
+}
+function effRows(b) {
+  return b.rows > 0 ? b.rows : Math.ceil((b.nto - b.nfrom + 1) / 2);
+}
+function blockHasNum(b, n) {
+  if (n < b.nfrom || n > b.nto) return false;
+  const r = effRows(b);
+  return n < b.nfrom + r || n > b.nto - r;
+}
+function findBlockRect(c) {
+  return state.blocks.find((b) =>
+    mapArea(b.map_id) === c.area && b.block === c.block && blockHasNum(b, c.num));
+}
+function cellSize(b, dim) {
+  const r = effRows(b);
+  if (b.orient === 'v') return { cw: b.w * dim.w / 2, ch: b.h * dim.h / r };
+  if (b.orient === 'd') return { cw: b.w * dim.w / r, ch: b.h * dim.h / r };
+  return { cw: b.w * dim.w / r, ch: b.h * dim.h / 2 };
+}
+// 番号→ブロック内位置: 既定は「開始番号が右下、上へ進み、折り返して左列を下る」。
+// rows指定時は矩形が番号帯の両端(右列=nfrom側, 左列=nto側)だけを持つ島として扱う。
+function placementMap(c) {
+  if (c.pos_x != null && c.pos_y != null && c.map_id) return c.map_id;
+  const b = findBlockRect(c);
+  return b ? b.map_id : null;
+}
+function placement(c) {
+  if (c.pos_x != null && c.pos_y != null && c.map_id) {
+    const dim = mapImages[c.map_id];
+    if (!dim || !dim.ok) return null;
+    const b = findBlockRect(c);
+    const cell = b ? cellSize(b, dim) : { cw: 34, ch: 20 };
+    return { map: c.map_id, x: c.pos_x * dim.w, y: c.pos_y * dim.h, ...cell };
+  }
+  const b = findBlockRect(c);
+  if (!b) return null;
+  const dim = mapImages[b.map_id];
+  if (!dim || !dim.ok) return null;
+  const r = effRows(b);
+  let col, pos;
+  if (c.num < b.nfrom + r) { col = 0; pos = c.num - b.nfrom; }       // 開始側の列(下から数える)
+  else { col = 1; pos = b.nto - c.num; }                             // 終端側の列(下から数える)
+  let fx, fy;
+  if (b.orient === 'v') {
+    fx = col === 0 ? 0.75 : 0.25;
+    fy = 1 - (pos + 0.5) / r;
+  } else if (b.orient === 'd') {
+    // 斜め(左下→右上)の帯。col1は使わない想定
+    fx = (pos + 0.5) / r;
+    fy = 1 - (pos + 0.5) / r;
+  } else {
+    fx = 1 - (pos + 0.5) / r;
+    fy = col === 0 ? 0.75 : 0.25;
+  }
+  if (b.flip) { fx = 1 - fx; fy = 1 - fy; }
+  return { map: b.map_id, x: (b.x + fx * b.w) * dim.w, y: (b.y + fy * b.h) * dim.h, ...cellSize(b, dim) };
+}
+
+function circleDone(c) {
+  if (c.done_override === 'done') return true;
+  if (c.done_override === 'undone') return false;
+  return c.memo_mode === 'items' && c.items.length > 0 && c.items.every((it) => it.purchased);
+}
+function circleVisible(c) {
+  if (!cur.cats.has(c.category)) return false;
+  if (cur.hideDone && circleDone(c)) return false;
+  if (cur.requester) {
+    const r = cur.requester;
+    if (c.requester !== r && !c.items.some((it) => it.requester === r)) return false;
+  }
+  return true;
+}
+/* ---- ラベルの自動配置 ----
+ * 手動で動かしたラベルは固定し、残りを登録順に、空いている場所へ置いていく。
+ * 登録順なので、後からサークルを足しても既存のラベルはほとんど動かない。 */
+let labelPos = new Map(); // circle id -> マーカー中心から見たラベル文字の基準点 [dx, dy]
+function labelOffset(c) {
+  if (c.label_dx != null && c.label_dy != null) return [c.label_dx, c.label_dy];
+  return labelPos.get(c.id) || [40, -40];
+}
+const PAD_X = 7, PAD_Y = 4; // 文字と枠の間
+function overlapArea(a, b, gap = 0) {
+  const w = Math.min(a.x + a.w, b.x + b.w) - Math.max(a.x, b.x) + gap;
+  const h = Math.min(a.y + a.h, b.y + b.h) - Math.max(a.y, b.y) + gap;
+  return w > 0 && h > 0 ? w * h : 0;
+}
+// 引き出し線の終点: 枠の中でマーカーに一番近い点
+function leaderEnd(p, box) {
+  return { x: Math.min(Math.max(p.x, box.x), box.x + box.w), y: Math.min(Math.max(p.y, box.y), box.y + box.h) };
+}
+function segmentsCross(a, b, c, d) {
+  const side = (p, q, r) => Math.sign((q.x - p.x) * (r.y - p.y) - (q.y - p.y) * (r.x - p.x));
+  return side(a, b, c) !== side(a, b, d) && side(c, d, a) !== side(c, d, b);
+}
+function segmentHitsBox(a, b, box) {
+  const { x, y, w, h } = box;
+  const inside = (p) => p.x > x && p.x < x + w && p.y > y && p.y < y + h;
+  return inside(a) || inside(b) ||
+    segmentsCross(a, b, { x, y }, { x: x + w, y: y + h }) || segmentsCross(a, b, { x: x + w, y }, { x, y: y + h });
+}
+// labels: [{c, p, bb}] (bb は基準点から見た文字の範囲)。各要素に box を付ける
+function layoutLabels(labels, dim) {
+  labelPos = new Map();
+  const boxAt = (l, dx, dy) => ({
+    x: l.p.x + dx + l.bb.x - PAD_X, y: l.p.y + dy + l.bb.y - PAD_Y,
+    w: l.bb.width + PAD_X * 2, h: l.bb.height + PAD_Y * 2,
+  });
+  const markers = labels.map(({ p }) => ({ x: p.x - p.cw / 2, y: p.y - p.ch / 2, w: p.cw, h: p.ch }));
+  const placed = [];
+  const put = (l, box) => { l.box = box; l.end = leaderEnd(l.p, box); placed.push(l); };
+  const isManual = (l) => l.c.label_dx != null && l.c.label_dy != null;
+  for (const l of labels) if (isManual(l)) put(l, boxAt(l, l.c.label_dx, l.c.label_dy));
+
+  const fs = cur.labelSize;
+  for (const l of labels.filter((x) => !isManual(x)).sort((a, b) => a.c.id - b.c.id)) {
+    const w = l.bb.width + PAD_X * 2, h = l.bb.height + PAD_Y * 2;
+    let best = null;
+    for (const k of [0.8, 1.6, 2.6, 4, 5.5, 7.5, 10, 13, 17, 22, 28]) {
+      const r = k * fs;
+      if (best && best.cost <= r) break; // これより遠くを探しても良くならない
+      for (let i = 0; i < 16; i++) {
+        const t = (i + 0.5) * Math.PI / 8;
+        const box = {
+          // 地図の外に出る分は内側へ寄せる(PNGで切れないように)
+          x: Math.max(0, Math.min(dim.w - w, l.p.x + Math.cos(t) * (r + w / 2) - w / 2)),
+          y: Math.max(0, Math.min(dim.h - h, l.p.y + Math.sin(t) * (r + h / 2) - h / 2)), w, h,
+        };
+        const end = leaderEnd(l.p, box);
+        let cost = r;
+        for (const m of markers) if (overlapArea(box, m)) cost += 600;
+        for (const o of placed) {
+          const ov = overlapArea(box, o.box, 6);
+          if (ov) cost += 3000 + ov;
+          if (segmentHitsBox(l.p, end, o.box)) cost += 800;
+          if (segmentHitsBox(o.p, o.end, box)) cost += 800;
+          if (segmentsCross(l.p, end, o.p, o.end)) cost += 200;
+        }
+        if (!best || cost < best.cost) best = { cost, box };
+      }
+    }
+    put(l, best.box);
+    labelPos.set(l.c.id, [best.box.x + PAD_X - l.bb.x - l.p.x, best.box.y + PAD_Y - l.bb.y - l.p.y]);
+  }
+}
+
+/* ================= 状態ロード ================= */
+async function loadState() {
+  const st = await api('GET', '/api/state');
+  applyPending(st.circles);
+  state = st;
+  cur.group = st.group ? st.group.id : 0;
+  relinkEditing();
+}
+
+// 地図は重いので、画面を先に出してから1枚ずつ読む(表示中の地図を優先)
+const mapLoads = {};
+function loadMap(id) {
+  if (mapImages[id] && mapImages[id].ok) return Promise.resolve();
+  if (mapLoads[id]) return mapLoads[id];
+  const m = state.maps.find((x) => x.id === id);
+  if (!m) return Promise.resolve();
+  delete mapImages[id];
+  mapLoads[id] = (async () => {
+    try {
+      const res = await fetch(m.image);
+      if (!res.ok) throw new Error(String(res.status));
+      // 手元に保持し、以後は圏外でも表示できるようにする
+      const src = URL.createObjectURL(await res.blob());
+      const img = new Image();
+      await new Promise((ok, ng) => { img.onload = ok; img.onerror = ng; img.src = src; });
+      mapImages[id] = { img, src, w: img.naturalWidth, h: img.naturalHeight, ok: true };
+    } catch (e) {
+      mapImages[id] = { img: null, w: 0, h: 0, ok: false };
+    }
+    delete mapLoads[id];
+    if (cur.view === 'map') { if (id === cur.map) renderMap(); else renderUnplaced(); }
+  })();
+  return mapLoads[id];
+}
+async function loadAllMaps() {
+  await loadMap(cur.map);
+  for (const m of state.maps) await loadMap(m.id);
+}
+
+/* ================= 同期 ================= */
+// 購入チェックは先に画面へ反映し、送信できるまで端末に保存しておく
+const PENDING_KEY = 'comap_pending';
+let pending = {}; // "item:ID" -> {purchased} / "circle:ID" -> {done_override}
+try { pending = JSON.parse(localStorage.getItem(PENDING_KEY)) || {}; } catch (e) {}
+let online = true, lastSync = null;
+
+function savePending() {
+  try { localStorage.setItem(PENDING_KEY, JSON.stringify(pending)); } catch (e) {}
+}
+function applyPending(circles) {
+  for (const c of circles) {
+    Object.assign(c, pending[`circle:${c.id}`]);
+    for (const it of c.items) Object.assign(it, pending[`item:${it.id}`]);
+  }
+}
+function queueChange(key, change) {
+  pending[key] = change;
+  savePending();
+  applyPending(state.circles);
+  mutSeq++; // 取得中の同期結果で画面を巻き戻さない
+  stateETag = null;
+  renderAll();
+  sync();
+}
+async function flushPending() {
+  let drained = true;
+  for (const key of Object.keys(pending)) {
+    const sent = pending[key];
+    const [kind, id] = key.split(':');
+    const settle = () => { if (pending[key] === sent) { delete pending[key]; savePending(); } };
+    try {
+      const saved = await api('PATCH', `/api/${kind}s/${id}`, sent, { quiet: true });
+      settle();
+      needRender = true;
+      replaceCircle(saved);
+    } catch (e) {
+      if (e.status === 404 || e.status === 400) {
+        settle();
+        needRender = true;
+        toast('購入チェックを反映できませんでした: ' + e.message);
+      } else {
+        drained = false;
+        if (e.status === 0 || e.status === 401) break;
+      }
+    }
+  }
+  return drained;
+}
+function renderSyncBar() {
+  const n = Object.keys(pending).length;
+  const msgs = [];
+  if (n) msgs.push(`未送信の購入チェック ${n}件(つながり次第、自動で送信します)`);
+  if (!online) msgs.push('サーバーと通信できません' + (lastSync ? `(${lastSync.toLocaleTimeString('ja-JP', { hour: '2-digit', minute: '2-digit' })} 時点の表示)` : ''));
+  $('#syncBar').hidden = !msgs.length;
+  $('#syncBar').textContent = msgs.join(' / ');
+}
+
+let syncing = false, syncAgain = false, needRender = false;
+async function sync() {
+  if (syncing) { syncAgain = true; return; }
+  syncing = true;
+  try {
+    do {
+      syncAgain = false;
+      const drained = await flushPending();
+      online = await pullState();
+      if (online && drained) lastSync = new Date();
+    } while (syncAgain && online);
+  } finally {
+    syncing = false;
+    // 地図の操作中は描き直さず、次の同期に回す
+    if (needRender && !drag && !pointers.size) { needRender = false; renderAll(); }
+    renderSyncBar();
+  }
+}
+// 他の人の変更を取り込む。通信できたら true
+async function pullState() {
+  const seq = mutSeq;
+  let st, etag;
+  try {
+    const res = await fetch('/api/state?lite=1', {
+      cache: 'no-store',
+      headers: { ...groupHeader(), ...(stateETag ? { 'If-None-Match': stateETag } : {}) },
+      signal: AbortSignal.timeout(API_TIMEOUT),
+    });
+    if (res.status === 401) { location.href = '/login'; return false; }
+    if (res.status === 304) return true;
+    if (!res.ok) return false;
+    etag = res.headers.get('ETag');
+    st = await res.json();
+  } catch (e) {
+    return false;
+  }
+  // 取得中に手元で変更・操作があったら捨て、次の同期に任せる
+  if (seq !== mutSeq || drag || pointers.size) return true;
+  applyPending(st.circles);
+  stateETag = etag;
+  const pick = ({ circles, me, groups, group }) => ({ circles, me, groups, group });
+  if (JSON.stringify(pick(st)) !== JSON.stringify(pick(state))) {
+    const was = state.group;
+    Object.assign(state, pick(st));
+    cur.group = st.group ? st.group.id : 0;
+    if (was && was.id !== cur.group) {
+      closePanel();
+      toast(`「${was.name}」から外れました`);
+    }
+    relinkEditing();
+    needRender = true;
+  }
+  return true;
+}
+function startSync() {
+  const wake = () => {
+    if (document.visibilityState !== 'visible') return;
+    sync();
+    loadAllMaps(); // 読み込みに失敗した地図があれば再試行
+  };
+  setInterval(() => { if (document.visibilityState === 'visible') sync(); }, 15000);
+  document.addEventListener('visibilitychange', wake);
+  window.addEventListener('online', wake);
+}
+
+/* ================= 描画: ヘッダ/フィルタ ================= */
+function renderDayNav() {
+  const nav = $('#dayNav');
+  nav.innerHTML = '';
+  (state.days || []).forEach((d, i) => {
+    const b = document.createElement('button');
+    b.innerHTML = `${i + 1}日目<small>${esc(d)}</small>`;
+    b.classList.toggle('on', cur.day === i + 1);
+    b.onclick = () => { cur.day = i + 1; stopPlacing(); savePrefs(); renderAll(); };
+    nav.appendChild(b);
+  });
+}
+function renderChips() {
+  const box = $('#catChips');
+  box.innerHTML = '';
+  for (const k of CAT_KEYS) {
+    const c = document.createElement('span');
+    c.className = `chip c-${k}` + (cur.cats.has(k) ? ' on' : '');
+    c.textContent = CATS[k].label;
+    c.onclick = () => {
+      if (cur.cats.has(k)) cur.cats.delete(k); else cur.cats.add(k);
+      savePrefs(); renderAll();
+    };
+    box.appendChild(c);
+  }
+}
+function requesters() {
+  const set = new Set();
+  for (const c of state.circles) {
+    if (c.requester) set.add(c.requester);
+    for (const it of c.items) if (it.requester) set.add(it.requester);
+  }
+  return [...set].sort();
+}
+function renderReqFilter() {
+  const sel = $('#reqFilter');
+  const curVal = cur.requester;
+  sel.innerHTML = '<option value="">依頼者: 全員</option>';
+  for (const r of requesters()) {
+    const o = document.createElement('option');
+    o.value = r; o.textContent = '依頼者: ' + r;
+    sel.appendChild(o);
+  }
+  sel.value = curVal;
+  const dl = $('#reqList');
+  dl.innerHTML = '';
+  for (const r of requesters()) {
+    const o = document.createElement('option');
+    o.value = r;
+    dl.appendChild(o);
+  }
+}
+
+/* ================= 描画: 地図 ================= */
+const svg = $('#mapsvg');
+let imageEl = null, overlayG = null, calibG = null;
+
+function applyVB() {
+  if (vb) svg.setAttribute('viewBox', `${vb.x} ${vb.y} ${vb.w} ${vb.h}`);
+}
+function viewScale() {
+  const cw = svg.clientWidth, ch = svg.clientHeight;
+  return Math.min(cw / vb.w, ch / vb.h);
+}
+function toSvg(cx, cy) {
+  const r = svg.getBoundingClientRect();
+  const cw = svg.clientWidth, ch = svg.clientHeight;
+  const k = Math.min(cw / vb.w, ch / vb.h);
+  const ox = (cw - k * vb.w) / 2 - k * vb.x;
+  const oy = (ch - k * vb.h) / 2 - k * vb.y;
+  return { x: (cx - r.left - ox) / k, y: (cy - r.top - oy) / k };
+}
+function zoomAt(cx, cy, factor) {
+  const dim = mapImages[cur.map];
+  const p = toSvg(cx, cy);
+  const minW = dim ? dim.w * 0.03 : 50;
+  const maxW = dim ? dim.w * 3 : 100000;
+  const nw = Math.min(maxW, Math.max(minW, vb.w * factor));
+  const f = nw / vb.w;
+  vb.w *= f; vb.h *= f;
+  const r = svg.getBoundingClientRect();
+  const cw = svg.clientWidth, ch = svg.clientHeight;
+  const k = Math.min(cw / vb.w, ch / vb.h);
+  vb.x = p.x - (cx - r.left - (cw - k * vb.w) / 2) / k;
+  vb.y = p.y - (cy - r.top - (ch - k * vb.h) / 2) / k;
+  applyVB();
+}
+
+function renderMapTabs() {
+  const box = $('#mapTabs');
+  box.innerHTML = '';
+  for (const m of state.maps) {
+    const b = document.createElement('button');
+    b.textContent = m.label;
+    b.classList.toggle('on', cur.map === m.id);
+    b.onclick = () => { cur.map = m.id; stopPlacing(); savePrefs(); loadMap(m.id); renderMap(); };
+    box.appendChild(b);
+  }
+}
+
+function applyViewSettings() {
+  svg.style.setProperty('--label-size', cur.labelSize + 'px');
+  if (imageEl) imageEl.setAttribute('opacity', cur.mapOpacity / 100);
+  $('#setOpacity').value = cur.mapOpacity;
+  $('#setOpacityVal').textContent = cur.mapOpacity + '%';
+  $('#setLabel').value = cur.labelSize;
+  $('#setLabelVal').textContent = cur.labelSize;
+}
+function renderMap() {
+  renderMapTabs();
+  const dim = mapImages[cur.map];
+  svg.innerHTML = '';
+  imageEl = overlayG = calibG = null;
+  $('#posHint').hidden = !cur.posEdit;
+  $('#mapMsg').hidden = !!(dim && dim.ok);
+  if (!dim || !dim.ok) {
+    vb = null;
+    $('#mapMsg').textContent = dim ? '地図を読み込めませんでした(タップで再試行)' : '地図を読み込み中…';
+    renderUnplaced();
+    return;
+  }
+  if (!vbByMap[cur.map]) vbByMap[cur.map] = { x: 0, y: 0, w: dim.w, h: dim.h };
+  vb = vbByMap[cur.map];
+  applyVB();
+  imageEl = elt('image', { href: dim.src, x: 0, y: 0, width: dim.w, height: dim.h });
+  svg.appendChild(elt('rect', { x: 0, y: 0, width: dim.w, height: dim.h, fill: '#fff' })); // 薄くしたとき白に近づける
+  svg.appendChild(imageEl);
+  applyViewSettings();
+  overlayG = elt('g', { id: 'overlayG' });
+  calibG = elt('g', { id: 'calibG' });
+  svg.appendChild(overlayG);
+  svg.appendChild(calibG);
+  renderOverlay();
+  renderCalib();
+  renderUnplaced();
+}
+
+function markerGroup(c, p) {
+  const done = circleDone(c);
+  const g = elt('g', { 'data-cid': c.id });
+  const rect = elt('rect', {
+    x: p.x - p.cw / 2, y: p.y - p.ch / 2, width: p.cw, height: p.ch, rx: 3,
+    fill: catOf(c).color,
+    class: 'marker' + (done ? ' done' : '') + (cur.sel === c.id ? ' sel' : ''),
+    'data-cid': c.id, 'data-kind': 'marker',
+  });
+  g.appendChild(rect);
+  if (done) {
+    g.appendChild(elt('text', { x: p.x, y: p.y + 10, 'text-anchor': 'middle', class: 'donemark', fill: '#1b5e20' }, '✓'));
+  }
+  // ラベル(位置は renderOverlay で決める)
+  const lg = elt('g', { class: 'lbl' + (done ? ' done' : ''), 'data-cid': c.id, 'data-kind': 'label' });
+  const line = elt('line', { x1: p.x, y1: p.y, x2: p.x, y2: p.y });
+  const bg = elt('rect', { class: 'lblbg', stroke: catOf(c).color, rx: 6 });
+  const label = c.name + (c.category === 'errand' && c.requester ? `(${c.requester})` : '');
+  const txt = elt('text', { x: 0, y: 0 }, label);
+  lg.appendChild(line); lg.appendChild(bg); lg.appendChild(txt);
+  g.appendChild(lg);
+  return { c, p, g, line, bg, txt };
+}
+
+function renderOverlay() {
+  if (!overlayG) return;
+  overlayG.innerHTML = '';
+  const dim = mapImages[cur.map];
+  if (!dim || !dim.ok) return;
+  const labels = [];
+  for (const c of state.circles) {
+    if (c.day !== cur.day || !onMap(c) || !circleVisible(c)) continue;
+    const p = placement(c);
+    if (!p || p.map !== cur.map) continue;
+    const l = markerGroup(c, p);
+    overlayG.appendChild(l.g);
+    labels.push(l);
+  }
+  // 文字の実寸を測ってから、重ならない位置を決める
+  for (const l of labels) l.bb = l.txt.getBBox();
+  layoutLabels(labels, dim);
+  for (const { c, p, box, end, line, bg, txt } of labels) {
+    const [dx, dy] = labelOffset(c);
+    txt.setAttribute('x', p.x + dx);
+    txt.setAttribute('y', p.y + dy);
+    line.setAttribute('x2', end.x);
+    line.setAttribute('y2', end.y);
+    bg.setAttribute('x', box.x);
+    bg.setAttribute('y', box.y);
+    bg.setAttribute('width', box.w);
+    bg.setAttribute('height', box.h);
+  }
+}
+
+function renderUnplaced() {
+  const box = $('#unplaced');
+  const list = state.circles.filter((c) => c.day === cur.day && onMap(c) && circleVisible(c) && !placementMap(c));
+  if (!list.length || cur.view !== 'map') { box.hidden = true; box.innerHTML = ''; return; }
+  box.hidden = false;
+  box.innerHTML = '<span>未配置:</span>';
+  for (const c of list) {
+    const chip = document.createElement('span');
+    chip.className = 'uchip';
+    chip.textContent = `${spaceStr(c)} ${c.name}`;
+    chip.title = 'クリックして地図上に配置';
+    chip.onclick = () => startPlacing(c);
+    box.appendChild(chip);
+  }
+}
+
+function startPlacing(c) {
+  cur.placing = c.id;
+  const hint = $('#placeHint');
+  hint.hidden = false;
+  hint.textContent = `「${c.name}」を配置: 地図上の位置をタップ (Escで中止)`;
+}
+function stopPlacing() {
+  cur.placing = null;
+  $('#placeHint').hidden = true;
+}
+
+/* ================= キャリブレーション描画 ================= */
+function renderCalib() {
+  if (!calibG) return;
+  calibG.innerHTML = '';
+  $('#calibHint').hidden = !cur.calib;
+  if (!cur.calib) return;
+  const dim = mapImages[cur.map];
+  if (!dim || !dim.ok) return;
+  for (const b of state.blocks) {
+    if (b.map_id !== cur.map) continue;
+    const x = b.x * dim.w, y = b.y * dim.h, w = b.w * dim.w, h = b.h * dim.h;
+    calibG.appendChild(elt('rect', { x, y, width: w, height: h, class: 'calibrect', 'data-bid': b.id }));
+    calibG.appendChild(elt('text', { x: x + 6, y: y + 32, class: 'calibtxt' },
+      `${b.block} ${b.nfrom}-${b.nto}${b.rows ? '/' + b.rows + '段' : ''}${b.flip ? ' ⇅' : ''}`));
+    calibG.appendChild(elt('rect', {
+      x: x + w - 14, y: y + h - 14, width: 14, height: 14,
+      class: 'calibhandle', 'data-bid': b.id, 'data-kind': 'handle',
+    }));
+  }
+}
+
+/* ================= ポインタ操作 ================= */
+let pointers = new Map();
+let drag = null;
+let pinch = null;
+
+svg.addEventListener('pointerdown', (e) => {
+  svg.setPointerCapture(e.pointerId);
+  pointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
+  if (pointers.size === 2) {
+    if (drag && drag.el) drag.el.removeAttribute('transform');
+    const [a, b] = [...pointers.values()];
+    pinch = { d: Math.hypot(a.x - b.x, a.y - b.y), mx: (a.x + b.x) / 2, my: (a.y + b.y) / 2 };
+    drag = null;
+    return;
+  }
+  if (!vb) return;
+  const t = e.target instanceof Element ? e.target : null;
+  const markerEl = t && t.closest('[data-kind="marker"]');
+  const labelEl = t && t.closest('[data-kind="label"]');
+  const handleEl = t && t.closest('[data-kind="handle"]');
+  const calibEl = t && t.closest('.calibrect:not(.tmp)');
+  const start = toSvg(e.clientX, e.clientY);
+
+  if (cur.placing) {
+    drag = { type: 'place', sx: e.clientX, sy: e.clientY, moved: false };
+  } else if (cur.calib && handleEl) {
+    const b = state.blocks.find((x) => x.id === Number(handleEl.dataset.bid));
+    drag = { type: 'calib-resize', b, start, ow: b.w, oh: b.h, moved: false };
+  } else if (cur.calib && calibEl) {
+    const b = state.blocks.find((x) => x.id === Number(calibEl.dataset.bid));
+    drag = { type: 'calib-move', b, start, ox: b.x, oy: b.y, moved: false, sx: e.clientX, sy: e.clientY };
+  } else if (cur.calib && !markerEl && !labelEl) {
+    const tmp = elt('rect', { class: 'calibrect tmp', x: start.x, y: start.y, width: 0, height: 0 });
+    calibG.appendChild(tmp);
+    drag = { type: 'calib-new', start, tmp, moved: false };
+  } else if (cur.posEdit && labelEl) {
+    const cid = Number(labelEl.dataset.cid);
+    const c = state.circles.find((x) => x.id === cid);
+    drag = { type: 'label', c, el: labelEl, start, dx: 0, dy: 0, moved: false, sx: e.clientX, sy: e.clientY };
+  } else if (cur.posEdit && markerEl) {
+    const cid = Number(markerEl.dataset.cid);
+    const c = state.circles.find((x) => x.id === cid);
+    const g = markerEl.closest('g[data-cid]');
+    drag = { type: 'marker', c, el: g, start, dx: 0, dy: 0, moved: false, sx: e.clientX, sy: e.clientY };
+  } else {
+    // 位置編集モード以外では、マーカー上からでも地図の移動として扱う(誤操作防止)
+    const hit = cur.calib ? null : (labelEl || markerEl);
+    drag = { type: 'pan', cid: hit ? Number(hit.dataset.cid) : null, sx: e.clientX, sy: e.clientY, moved: false };
+    svg.classList.add('panning');
+  }
+});
+
+svg.addEventListener('pointermove', (e) => {
+  if (!pointers.has(e.pointerId)) return;
+  const prev = pointers.get(e.pointerId);
+  pointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
+
+  if (pointers.size === 2 && pinch && vb) {
+    const [a, b] = [...pointers.values()];
+    const d = Math.hypot(a.x - b.x, a.y - b.y);
+    const mx = (a.x + b.x) / 2, my = (a.y + b.y) / 2;
+    if (d > 0 && pinch.d > 0) zoomAt(mx, my, pinch.d / d);
+    const k = viewScale();
+    vb.x -= (mx - pinch.mx) / k;
+    vb.y -= (my - pinch.my) / k;
+    applyVB();
+    pinch = { d, mx, my };
+    return;
+  }
+  if (!drag || !vb) return;
+  const p = toSvg(e.clientX, e.clientY);
+
+  if (drag.type === 'pan') {
+    if (Math.hypot(e.clientX - drag.sx, e.clientY - drag.sy) > 5) drag.moved = true;
+    if (!drag.moved && drag.cid) return;
+    const k = viewScale();
+    vb.x -= (e.clientX - prev.x) / k;
+    vb.y -= (e.clientY - prev.y) / k;
+    applyVB();
+  } else if (drag.type === 'marker' || drag.type === 'label') {
+    drag.dx = p.x - drag.start.x;
+    drag.dy = p.y - drag.start.y;
+    if (Math.hypot(e.clientX - drag.sx, e.clientY - drag.sy) > 5) drag.moved = true;
+    if (drag.moved) drag.el.setAttribute('transform', `translate(${drag.dx},${drag.dy})`);
+  } else if (drag.type === 'place') {
+    if (Math.hypot(e.clientX - drag.sx, e.clientY - drag.sy) > 8) drag.moved = true;
+  } else if (drag.type === 'calib-new') {
+    const x = Math.min(drag.start.x, p.x), y = Math.min(drag.start.y, p.y);
+    drag.tmp.setAttribute('x', x);
+    drag.tmp.setAttribute('y', y);
+    drag.tmp.setAttribute('width', Math.abs(p.x - drag.start.x));
+    drag.tmp.setAttribute('height', Math.abs(p.y - drag.start.y));
+    drag.moved = true;
+  } else if (drag.type === 'calib-move') {
+    const dim = mapImages[cur.map];
+    drag.b.x = drag.ox + (p.x - drag.start.x) / dim.w;
+    drag.b.y = drag.oy + (p.y - drag.start.y) / dim.h;
+    if (Math.hypot(e.clientX - drag.sx, e.clientY - drag.sy) > 5) drag.moved = true;
+    renderCalib(); renderOverlay();
+  } else if (drag.type === 'calib-resize') {
+    const dim = mapImages[cur.map];
+    drag.b.w = Math.max(0.005, drag.ow + (p.x - drag.start.x) / dim.w);
+    drag.b.h = Math.max(0.005, drag.oh + (p.y - drag.start.y) / dim.h);
+    drag.moved = true;
+    renderCalib(); renderOverlay();
+  }
+});
+
+async function pointerUp(e) {
+  if (!pointers.has(e.pointerId)) return;
+  pointers.delete(e.pointerId);
+  if (pointers.size < 2) pinch = null;
+  svg.classList.remove('panning');
+  const d = drag;
+  drag = null;
+  if (!d || !vb) return;
+  const dim = mapImages[cur.map];
+  const p = toSvg(e.clientX, e.clientY);
+
+  if (d.type === 'pan') {
+    if (d.cid && !d.moved) selectCircle(d.cid);
+  } else if (d.type === 'place' && !d.moved && cur.placing) {
+    const id = cur.placing;
+    if (await patchCircle(id, { map_id: cur.map, pos_x: p.x / dim.w, pos_y: p.y / dim.h })) stopPlacing();
+  } else if (d.type === 'marker') {
+    if (d.moved) {
+      const base = placement(d.c);
+      await patchCircle(d.c.id, {
+        map_id: cur.map, pos_x: (base.x + d.dx) / dim.w, pos_y: (base.y + d.dy) / dim.h,
+      });
+    } else {
+      selectCircle(d.c.id);
+    }
+  } else if (d.type === 'label') {
+    if (d.moved) {
+      const [ldx, ldy] = labelOffset(d.c);
+      await patchCircle(d.c.id, { label_dx: ldx + d.dx, label_dy: ldy + d.dy });
+    } else {
+      selectCircle(d.c.id);
+    }
+  } else if (d.type === 'calib-new') {
+    const x = Number(d.tmp.getAttribute('x')), y = Number(d.tmp.getAttribute('y'));
+    const w = Number(d.tmp.getAttribute('width')), h = Number(d.tmp.getAttribute('height'));
+    d.tmp.remove();
+    if (w > 12 && h > 12) {
+      openBlockDialog(null, { x: x / dim.w, y: y / dim.h, w: w / dim.w, h: h / dim.h });
+    }
+  } else if (d.type === 'calib-move') {
+    if (d.moved) await api('PUT', `/api/blocks/${d.b.id}`, d.b);
+    else openBlockDialog(d.b);
+  } else if (d.type === 'calib-resize') {
+    await api('PUT', `/api/blocks/${d.b.id}`, d.b);
+  }
+}
+svg.addEventListener('pointerup', pointerUp);
+svg.addEventListener('pointercancel', (e) => { pointers.delete(e.pointerId); pinch = null; if (drag && drag.el) drag.el.removeAttribute('transform'); drag = null; svg.classList.remove('panning'); });
+
+svg.addEventListener('wheel', (e) => {
+  e.preventDefault();
+  if (!vb) return;
+  zoomAt(e.clientX, e.clientY, e.deltaY > 0 ? 1.18 : 1 / 1.18);
+}, { passive: false });
+
+document.addEventListener('keydown', (e) => {
+  if (e.key === 'Escape') { stopPlacing(); closePanel(); }
+});
+
+/* ================= ブロックダイアログ ================= */
+const blockDlg = $('#blockDlg');
+let blockCtx = null; // {b, geom}
+function openBlockDialog(b, geom) {
+  blockCtx = { b, geom };
+  const f = $('#blockForm');
+  f.block.value = b ? b.block : '';
+  f.nfrom.value = b ? b.nfrom : 1;
+  f.nto.value = b ? b.nto : 32;
+  f.rows.value = b && b.rows ? b.rows : '';
+  f.orient.value = b ? b.orient : (geom && geom.w > geom.h ? 'h' : 'v');
+  f.flip.checked = b ? b.flip : false;
+  $('#blockDeleteBtn').style.display = b ? '' : 'none';
+  blockDlg.showModal();
+}
+blockDlg.addEventListener('close', async () => {
+  const v = blockDlg.returnValue;
+  const ctx = blockCtx;
+  blockCtx = null;
+  if (!ctx || v === 'cancel' || v === '') { renderCalib(); return; }
+  const f = $('#blockForm');
+  if (v === 'delete' && ctx.b) {
+    await api('DELETE', `/api/blocks/${ctx.b.id}`);
+    await refresh();
+    return;
+  }
+  if (v === 'save') {
+    const payload = {
+      map_id: cur.map,
+      block: f.block.value.trim(),
+      nfrom: Number(f.nfrom.value) || 1,
+      nto: Number(f.nto.value) || 32,
+      rows: Number(f.rows.value) || 0,
+      orient: f.orient.value,
+      flip: f.flip.checked,
+      ...(ctx.b ? { x: ctx.b.x, y: ctx.b.y, w: ctx.b.w, h: ctx.b.h, map_id: ctx.b.map_id } : ctx.geom),
+    };
+    if (!payload.block) { renderCalib(); return; }
+    if (ctx.b) await api('PUT', `/api/blocks/${ctx.b.id}`, payload);
+    else await api('POST', '/api/blocks', payload);
+    await refresh();
+  }
+});
+
+/* ================= サークルパネル ================= */
+const panel = $('#panel');
+const form = $('#circleForm');
+let editing = null; // circle being edited (null = new)
+let formBase = null; // パネルを開いた時点の内容。ここから変えた項目だけを保存する
+// 同期で state.circles が差し替わったら、編集中の参照も最新に付け替える
+function relinkEditing() {
+  if (editing) editing = state.circles.find((c) => c.id === editing.id) || editing;
+}
+
+function selectCircle(id) {
+  cur.sel = id;
+  const c = state.circles.find((x) => x.id === id);
+  renderOverlay();
+  if (c) openPanel(c);
+}
+function areaOfCurMap() { return mapArea(cur.map) || state.areas[0]; }
+
+function openPanel(c) {
+  editing = c;
+  formBase = c ? structuredClone(c) : null;
+  panel.hidden = false;
+  $('#panelTitle').textContent = c ? `${spaceStr(c)} を編集` : '新規サークル' + (state.groups.length > 1 ? `(${state.group.name})` : '');
+  form.day.value = c ? c.day : cur.day;
+  form.area.value = c ? c.area : areaOfCurMap();
+  form.block.value = c ? c.block : '';
+  form.num.value = c ? c.num : '';
+  form.side.value = c ? (c.side || '') : 'a';
+  form.name.value = c ? c.name : '';
+  form.requester.value = c ? c.requester : '';
+  form.note.value = c ? c.note : '';
+  setCatPick(c ? c.category : 'want');
+  const mode = c ? c.memo_mode : 'items';
+  form.querySelectorAll('[name=memo_mode]').forEach((r) => { r.checked = r.value === mode; });
+  form.querySelectorAll('[name=done_override]').forEach((r) => { r.checked = r.value === (c ? c.done_override : 'auto'); });
+  renderItemRows(c ? c.items : []);
+  updateMemoVis();
+  $('#resetPosBtn').style.display = c && (c.pos_x != null || c.label_dx != null) ? '' : 'none';
+  $('#deleteBtn').style.display = c ? '' : 'none';
+  $('#panelAddBtn').hidden = !c;
+  markFormClean();
+}
+let cleanForm = ''; // 最後に開いた/保存した時点の入力内容
+function markFormClean() { cleanForm = JSON.stringify(collectForm()); }
+function startAdd() {
+  if (!state.group) { openGroupDlg(); return; }
+  const dirty = !panel.hidden && JSON.stringify(collectForm()) !== cleanForm;
+  if (dirty && !confirm('保存していない入力があります。破棄して新しく追加しますか?')) return;
+  cur.sel = null;
+  openPanel(null);
+  panel.scrollTop = 0;
+  renderOverlay();
+}
+function closePanel() {
+  panel.hidden = true;
+  editing = null;
+  if (cur.sel) { cur.sel = null; renderOverlay(); }
+}
+$('#panelClose').onclick = closePanel;
+
+function setCatPick(val) {
+  const box = $('#catPick');
+  box.innerHTML = '';
+  for (const k of CAT_KEYS) {
+    const c = document.createElement('span');
+    c.className = `chip c-${k}` + (val === k ? ' on' : '');
+    c.textContent = CATS[k].label;
+    c.dataset.cat = k;
+    c.onclick = () => setCatPick(k);
+    box.appendChild(c);
+  }
+  box.dataset.value = val;
+}
+function updateMemoVis() {
+  const mode = form.querySelector('[name=memo_mode]:checked')?.value || 'items';
+  $('#itemsEditor').style.display = mode === 'items' ? '' : 'none';
+  $('#noteWrap').style.display = mode === 'memo' ? '' : 'none';
+}
+form.querySelectorAll('[name=memo_mode]').forEach((r) => r.addEventListener('change', updateMemoVis));
+
+function itemRow(it = {}) {
+  const row = document.createElement('div');
+  row.className = 'irow';
+  if (it.id) row.dataset.iid = it.id;
+  row.innerHTML = `
+    <input type="checkbox" class="ibought" title="購入済み">
+    <input class="iname" placeholder="品名">
+    <input class="iprice numin" type="number" min="0" placeholder="価格">
+    <input class="iqty numin" type="number" min="1" value="1" title="数量">
+    <input class="ireq" list="reqList" placeholder="依頼者">
+    <button type="button" class="irm" title="行を削除">✕</button>`;
+  row.querySelector('.ibought').checked = !!it.purchased;
+  row.querySelector('.iname').value = it.name || '';
+  row.querySelector('.iprice').value = it.price || '';
+  row.querySelector('.iqty').value = it.qty || 1;
+  row.querySelector('.ireq').value = it.requester || '';
+  row.querySelector('.irm').onclick = () => row.remove();
+  return row;
+}
+function renderItemRows(items) {
+  const box = $('#itemRows');
+  box.innerHTML = '';
+  for (const it of items) box.appendChild(itemRow(it));
+}
+$('#addItemRow').onclick = () => $('#itemRows').appendChild(itemRow());
+
+function collectForm() {
+  const items = [...$('#itemRows').querySelectorAll('.irow')]
+    .map((row) => ({
+      ...(row.dataset.iid ? { id: Number(row.dataset.iid) } : {}),
+      name: row.querySelector('.iname').value.trim(),
+      price: Number(row.querySelector('.iprice').value) || 0,
+      qty: Number(row.querySelector('.iqty').value) || 1,
+      purchased: row.querySelector('.ibought').checked,
+      requester: row.querySelector('.ireq').value.trim(),
+    }))
+    .filter((it) => it.name !== '' || it.price > 0);
+  return {
+    day: Number(form.day.value),
+    area: form.area.value,
+    block: form.block.value.trim(),
+    num: Number(form.num.value) || 0,
+    side: form.side.value,
+    name: form.name.value.trim(),
+    category: $('#catPick').dataset.value || 'want',
+    requester: form.requester.value.trim(),
+    memo_mode: form.querySelector('[name=memo_mode]:checked')?.value || 'items',
+    note: form.note.value,
+    done_override: form.querySelector('[name=done_override]:checked')?.value || 'auto',
+    items,
+  };
+}
+
+// 開いた時点から変えた項目だけを抜き出す。その間の他の人の変更(購入チェック等)を上書きしないため
+function formChanges(data, base) {
+  const diff = (now, was) => Object.fromEntries(Object.entries(now).filter(([k, v]) => v !== was[k]));
+  const { items, ...fields } = data;
+  const out = diff(fields, base);
+  // スペースが変わったら手動配置をリセット
+  if ('area' in out || 'block' in out || 'num' in out) Object.assign(out, { map_id: null, pos_x: null, pos_y: null });
+  out.items = items.map((it) => {
+    const was = base.items.find((x) => x.id === it.id);
+    return was ? { id: it.id, ...diff(it, was) } : it;
+  });
+  out.removed_items = base.items.filter((b) => !items.some((it) => it.id === b.id)).map((b) => b.id);
+  return out;
+}
+
+const submitBtn = form.querySelector('[type=submit]');
+form.addEventListener('submit', async (e) => {
+  e.preventDefault();
+  if (submitBtn.disabled) return;
+  const data = collectForm();
+  const target = editing;
+  let saved;
+  submitBtn.disabled = true;
+  try {
+    if (target) {
+      const changes = formChanges(data, formBase);
+      saved = await api('PATCH', `/api/circles/${target.id}`, changes);
+      // フォームで決めた値を、未送信の古いチェックで上書きしない
+      if ('done_override' in changes) delete pending[`circle:${target.id}`];
+      for (const it of changes.items) if (it.id && 'purchased' in it) delete pending[`item:${it.id}`];
+      savePending();
+    } else {
+      saved = await api('POST', '/api/circles', data);
+    }
+  } catch (err) {
+    return; // 入力内容は残し、もう一度保存できるようにする
+  } finally {
+    submitBtn.disabled = false;
+  }
+  replaceCircle(saved);
+  // 保存中に閉じた/別のサークルを開いた場合はパネルに触らない
+  if (!panel.hidden && (editing && editing.id) === (target && target.id)) {
+    cur.sel = saved.id;
+    if (target) {
+      openPanel(state.circles.find((c) => c.id === saved.id));
+    } else {
+      // 続けて入力できるよう、日と館(東西南など)だけを残して新規フォームに戻す
+      openPanel(null);
+      form.day.value = saved.day;
+      form.area.value = saved.area;
+      form.side.value = '';
+      markFormClean();
+      panel.scrollTop = 0;
+      form.block.focus();
+      toast(`${spaceStr(saved)} ${saved.name} を追加しました${onMap(saved) ? '' : '(リストにだけ表示)'}`, true);
+    }
+  }
+  renderAll();
+});
+
+$('#resetPosBtn').onclick = async () => {
+  if (!editing) return;
+  if (await patchCircle(editing.id, { map_id: null, pos_x: null, pos_y: null, label_dx: null, label_dy: null })) {
+    $('#resetPosBtn').style.display = 'none';
+  }
+};
+$('#deleteBtn').onclick = async () => {
+  if (!editing) return;
+  if (!confirm(`「${editing.name}」を削除しますか?`)) return;
+  const id = editing.id;
+  try { await api('DELETE', `/api/circles/${id}`); } catch (e) { return; }
+  state.circles = state.circles.filter((c) => c.id !== id);
+  closePanel();
+  renderAll();
+};
+
+function replaceCircle(saved) {
+  applyPending([saved]);
+  const i = state.circles.findIndex((c) => c.id === saved.id);
+  if (i >= 0) state.circles[i] = saved;
+  else state.circles.push(saved);
+  relinkEditing();
+}
+// 指定した項目だけを保存する。失敗したら表示を元に戻して false
+async function patchCircle(id, fields) {
+  let ok = true;
+  try {
+    replaceCircle(await api('PATCH', `/api/circles/${id}`, fields));
+  } catch (e) {
+    ok = false;
+  }
+  renderAll();
+  return ok;
+}
+
+/* ================= リスト ================= */
+function listCircles() {
+  let cs = state.circles.filter((c) => (cur.allDays || c.day === cur.day) && circleVisible(c));
+  const spaceKey = (c) => [c.day, c.area, c.block, pad2(c.num), c.side].join('|');
+  if (cur.sort === 'cat') {
+    cs.sort((a, b) => (CAT_ORDER[a.category] - CAT_ORDER[b.category]) || spaceKey(a).localeCompare(spaceKey(b), 'ja'));
+  } else {
+    cs.sort((a, b) => spaceKey(a).localeCompare(spaceKey(b), 'ja'));
+  }
+  return cs;
+}
+
+function renderList() {
+  const cs = listCircles();
+  const body = $('#listBody');
+  let html = `<table class="ls"><thead><tr>
+    <th>✓</th>${cur.allDays ? '<th>日</th>' : ''}<th>スペース</th><th>サークル</th><th>品目 / メモ</th><th style="text-align:right">小計</th><th></th>
+  </tr></thead><tbody>`;
+  let total = 0, bought = 0, hasSkip = false;
+  for (const c of cs) {
+    const done = circleDone(c);
+    let sub = 0, subBought = 0;
+    let cellHTML = '';
+    if (c.memo_mode === 'items') {
+      for (const it of c.items) {
+        const amt = it.price * it.qty;
+        sub += amt;
+        if (it.purchased) subBought += amt;
+        cellHTML += `<div class="item-line${it.purchased ? ' bought' : ''}">
+          <input type="checkbox" data-cid="${c.id}" data-iid="${it.id}" ${it.purchased ? 'checked' : ''}>
+          <span class="iname">${esc(it.name) || '(品名なし)'}</span>
+          ${it.requester ? `<span class="req-badge">${esc(it.requester)}</span>` : ''}
+          <span class="price">¥${it.price.toLocaleString()}×${it.qty}</span>
+        </div>`;
+      }
+      if (!c.items.length) cellHTML = '<span class="note-txt">(アイテム未登録)</span>';
+    } else {
+      cellHTML = `<span class="note-txt">${esc(c.note) || '(メモなし)'}</span>`;
+    }
+    // 見送りと通販・DLは当日の予算に含めない(購入済みにした分だけ数える)
+    const skipped = c.category === 'skip' || c.category === 'online';
+    if (skipped && sub > subBought) hasSkip = true;
+    total += skipped ? subBought : sub;
+    bought += subBought;
+    html += `<tr class="circle-row${done ? ' done' : ''}" data-cid="${c.id}">
+      <td class="c-chk"><input type="checkbox" class="cdone" data-cid="${c.id}" ${done ? 'checked' : ''} title="購入完了"></td>
+      ${cur.allDays ? `<td class="c-day">${c.day}日目</td>` : ''}
+      <td class="sp">${esc(spaceStr(c))}</td>
+      <td class="c-name"><span class="catdot" style="background:${catOf(c).color}"></span>${esc(c.name)}${c.requester ? ` <span class="req-badge">${esc(c.requester)}</span>` : ''}</td>
+      <td class="c-items">${cellHTML}</td>
+      <td class="c-sub" style="text-align:right;white-space:nowrap">${sub ? '¥' + sub.toLocaleString() : ''}</td>
+      <td class="c-map">${onMap(c) ? `<button class="jumpbtn" data-cid="${c.id}">地図</button>` : ''}</td>
+    </tr>`;
+  }
+  html += '</tbody></table>';
+  body.innerHTML = html;
+  $('#totals').innerHTML =
+    `<span>件数: <b>${cs.length}</b></span>` +
+    `<span>予算合計${hasSkip ? '(見送り・通販除く)' : ''}: <b>¥${total.toLocaleString()}</b></span>` +
+    `<span>購入済み: <b>¥${bought.toLocaleString()}</b></span>` +
+    `<span>残り: <b>¥${(total - bought).toLocaleString()}</b></span>`;
+}
+
+$('#listBody').addEventListener('change', (e) => {
+  const t = e.target;
+  if (!(t instanceof HTMLInputElement)) return;
+  const c = state.circles.find((x) => x.id === Number(t.dataset.cid));
+  if (!c) return;
+  if (t.classList.contains('cdone')) {
+    queueChange(`circle:${c.id}`, { done_override: t.checked ? 'done' : 'undone' });
+  } else if (t.dataset.iid) {
+    queueChange(`item:${t.dataset.iid}`, { purchased: t.checked });
+  }
+});
+$('#listBody').addEventListener('click', (e) => {
+  const t = e.target;
+  if (!(t instanceof Element)) return;
+  if (t.classList.contains('jumpbtn')) {
+    jumpToCircle(Number(t.dataset.cid));
+    return;
+  }
+  if (t instanceof HTMLInputElement || t.closest('input,button,a')) return;
+  const row = t.closest('tr.circle-row');
+  if (row) {
+    const c = state.circles.find((x) => x.id === Number(row.dataset.cid));
+    if (c) { cur.sel = c.id; openPanel(c); }
+  }
+});
+
+async function jumpToCircle(id) {
+  const c = state.circles.find((x) => x.id === id);
+  if (!c) return;
+  closePanel(); // スマホではパネルが地図を覆うため開かない
+  stopPlacing();
+  const mapId = placementMap(c);
+  cur.day = c.day;
+  if (mapId) cur.map = mapId;
+  cur.sel = id;
+  setView('map');
+  renderAll();
+  if (!mapId) return;
+  await loadMap(mapId);
+  if (cur.map !== mapId || cur.sel !== id || cur.view !== 'map' || !vb) return; // 待つ間に別の操作をした
+  const p = placement(c);
+  if (!p) return;
+  const dim = mapImages[mapId];
+  vb.w = dim.w / 4; vb.h = dim.h / 4;
+  vb.x = p.x - vb.w / 2; vb.y = p.y - vb.h / 2;
+  applyVB();
+}
+
+/* ================= ビュー切替・メニュー ================= */
+function setView(v) {
+  cur.view = v;
+  $('#mapview').hidden = v !== 'map';
+  $('#listview').hidden = v !== 'list';
+  $('#viewMapBtn').classList.toggle('on', v === 'map');
+  $('#viewListBtn').classList.toggle('on', v === 'list');
+  savePrefs();
+}
+$('#viewMapBtn').onclick = () => { setView('map'); renderAll(); };
+$('#viewListBtn').onclick = () => { setView('list'); renderAll(); };
+
+$('#reqFilter').addEventListener('change', (e) => { cur.requester = e.target.value; savePrefs(); renderAll(); });
+$('#hideDone').addEventListener('change', (e) => { cur.hideDone = e.target.checked; savePrefs(); renderAll(); });
+$('#allDays').addEventListener('change', (e) => { cur.allDays = e.target.checked; savePrefs(); renderList(); });
+$('#sortSel').addEventListener('change', (e) => { cur.sort = e.target.value; savePrefs(); renderList(); });
+
+for (const id of ['#addBtn', '#listAddBtn', '#panelAddBtn']) $(id).onclick = startAdd;
+
+const menu = $('#menu');
+$('#menuBtn').onclick = (e) => { e.stopPropagation(); menu.hidden = !menu.hidden; };
+document.addEventListener('click', (e) => {
+  if (!menu.hidden && !menu.contains(e.target) && e.target !== $('#menuBtn')) menu.hidden = true;
+});
+$('#miLogout').onclick = async () => {
+  if (Object.keys(pending).length && !confirm('未送信の購入チェックがあります。破棄してログアウトしますか?')) return;
+  pending = {};
+  savePending();
+  await api('POST', '/api/logout');
+  location.href = '/login';
+};
+$('#miPosEdit').onclick = () => {
+  cur.posEdit = !cur.posEdit;
+  $('#miPosEdit').classList.toggle('on', cur.posEdit);
+  menu.hidden = true;
+  setView('map');
+  renderAll();
+};
+$('#miView').onclick = () => {
+  menu.hidden = true;
+  setView('map');
+  renderAll();
+  $('#viewSettings').hidden = false;
+};
+$('#viewClose').onclick = () => { $('#viewSettings').hidden = true; };
+function changeView(settings) {
+  Object.assign(cur, settings);
+  applyViewSettings();
+  if ('labelSize' in settings) renderOverlay();
+  savePrefs();
+}
+$('#setOpacity').addEventListener('input', (e) => changeView({ mapOpacity: Number(e.target.value) }));
+$('#setLabel').addEventListener('input', (e) => changeView({ labelSize: Number(e.target.value) }));
+$('#viewReset').onclick = () => changeView({ ...VIEW_DEFAULTS });
+$('#mapMsg').onclick = () => { if (mapImages[cur.map]) { loadMap(cur.map); renderMap(); } };
+$('#miCalib').onclick = () => {
+  cur.calib = !cur.calib;
+  $('#miCalib').classList.toggle('on', cur.calib);
+  menu.hidden = true;
+  setView('map');
+  renderMap();
+};
+$('#miPrint').onclick = () => {
+  menu.hidden = true;
+  setView('list');
+  renderList();
+  setTimeout(() => window.print(), 100);
+};
+
+/* ================= グループとアカウント ================= */
+const groupDlg = $('#groupDlg');
+function listItem(text, ...buttons) {
+  const li = document.createElement('li');
+  const span = document.createElement('span');
+  span.textContent = text;
+  li.append(span, ...buttons.filter(Boolean).map(([label, fn]) => {
+    const b = document.createElement('button');
+    b.textContent = label;
+    // 失敗の内容は api() が表示する
+    b.onclick = async () => { b.disabled = true; try { await fn(); } catch (e) {} b.disabled = false; };
+    return b;
+  }));
+  return li;
+}
+function showLink(token, note) {
+  $('#linkUrl').value = `${location.origin}/join#${token}`;
+  $('#linkNote').textContent = note + ' このリンクは今だけ表示されます。';
+  $('#linkBox').hidden = false;
+  $('#linkBox').scrollIntoView({ block: 'nearest' });
+}
+async function openGroupDlg() {
+  menu.hidden = true;
+  $('#linkBox').hidden = true;
+  if (!groupDlg.open) groupDlg.showModal();
+  try { await renderGroupDlg(); } catch (e) {}
+}
+async function renderGroupDlg() {
+  const g = state.group, me = state.me;
+  $('#meName').textContent = me.name;
+  $('#groupSel').replaceChildren(...state.groups.map((x) => new Option(x.name, x.id, false, g && x.id === g.id)));
+  $('#noGroup').hidden = !!g;
+  $('#groupDetail').hidden = !g;
+  $('#adminBox').hidden = !me.admin;
+  if (g) {
+    const owner = g.role === 'owner';
+    const detail = await api('GET', `/api/groups/${g.id}`);
+    if (!state.group || state.group.id !== g.id) return; // 待つ間に切り替えた
+    const member = (m) => `/api/groups/${g.id}/members/${m.id}`;
+    $('#memberList').replaceChildren(...detail.members.map((m) => listItem(
+      m.name + (m.role === 'owner' ? '(オーナー)' : '') + (m.id === me.id ? ' ← あなた' : ''),
+      owner && m.id !== me.id && [m.role === 'owner' ? 'オーナーを解除' : 'オーナーにする', async () => {
+        await api('PATCH', member(m), { role: m.role === 'owner' ? 'member' : 'owner' });
+        await renderGroupDlg();
+      }],
+      owner && m.id !== me.id && ['外す', async () => {
+        if (!confirm(`「${m.name}」をグループから外しますか?`)) return;
+        await api('DELETE', member(m));
+        await renderGroupDlg();
+      }],
+    )));
+    $('#inviteBox').hidden = $('#groupRename').hidden = !owner;
+    $('#inviteList').replaceChildren(...(detail.invites || []).map((v) => listItem(
+      `${new Date(v.expires_at).toLocaleString('ja-JP', { dateStyle: 'short', timeStyle: 'short' })} まで(${v.uses}人が参加)`,
+      ['取り消す', async () => { await api('DELETE', `/api/groups/${g.id}/invites/${v.id}`); $('#linkBox').hidden = true; await renderGroupDlg(); }],
+    )));
+  }
+  if (me.admin) {
+    const users = await api('GET', '/api/users');
+    $('#userList').replaceChildren(...users.map((u) => listItem(u.name + (u.admin ? '(管理者)' : ''),
+      ['再設定リンク', async () => showLink((await api('POST', `/api/users/${u.id}/reset`)).token, `「${u.name}」のパスワードを再設定するリンクです。`)])));
+  }
+}
+async function switchGroup(id) {
+  mutSeq++; // 取得中の同期結果(前のグループ)を捨てる
+  stateETag = null;
+  cur.group = id;
+  closePanel();
+  stopPlacing();
+  await refresh();
+  savePrefs();
+}
+$('#miGroup').onclick = openGroupDlg;
+$('#groupClose').onclick = () => groupDlg.close();
+$('#groupSel').onchange = async (e) => {
+  $('#linkBox').hidden = true;
+  try { await switchGroup(Number(e.target.value)); await renderGroupDlg(); } catch (err) {}
+};
+$('#inviteBtn').onclick = async () => {
+  try {
+    const { token } = await api('POST', `/api/groups/${state.group.id}/invites`);
+    await renderGroupDlg();
+    showLink(token, `「${state.group.name}」への招待リンクです。`);
+  } catch (e) {}
+};
+$('#linkCopy').onclick = async () => {
+  $('#linkUrl').select();
+  try { await navigator.clipboard.writeText($('#linkUrl').value); toast('コピーしました', true); } catch (e) {
+    toast('コピーできませんでした。リンクを長押しして選んでください');
+  }
+};
+$('#groupNew').addEventListener('submit', async (e) => {
+  e.preventDefault();
+  const f = e.target;
+  try {
+    const { id } = await api('POST', '/api/groups', { name: f.elements.name.value });
+    f.reset();
+    await switchGroup(id);
+    await openGroupDlg();
+  } catch (err) {}
+});
+$('#groupRename').onclick = async () => {
+  const name = prompt('新しいグループ名', state.group.name);
+  if (!name) return;
+  try { await api('PATCH', `/api/groups/${state.group.id}`, { name }); await switchGroup(cur.group); await renderGroupDlg(); } catch (e) {}
+};
+$('#groupLeave').onclick = async () => {
+  if (!confirm(`「${state.group.name}」を抜けますか? 戻るには、もう一度招待してもらう必要があります。`)) return;
+  try { await api('DELETE', `/api/groups/${state.group.id}/members/${state.me.id}`); await switchGroup(0); await renderGroupDlg(); } catch (e) {}
+};
+$('#pwForm').addEventListener('submit', async (e) => {
+  e.preventDefault();
+  const f = e.target;
+  try {
+    await api('POST', '/api/password', { current: f.elements.current.value, password: f.elements.password.value });
+    f.reset();
+    toast('パスワードを変えました。ほかの端末ではログインし直してください', true);
+  } catch (err) {}
+});
+
+/* ================= インポート ================= */
+const importDlg = $('#importDlg');
+$('#miImport').onclick = () => { menu.hidden = true; $('#importResult').textContent = ''; importDlg.showModal(); };
+$('#importCancel').onclick = () => importDlg.close();
+$('#importRun').onclick = async () => {
+  const text = $('#importText').value;
+  if (!text.trim()) return;
+  const res = await api('POST', '/api/import', { text });
+  let msg = `${res.added}件 取り込みました`;
+  if (res.skipped) msg += `\n${res.skipped}件 登録済みのため飛ばしました`;
+  if (res.errors && res.errors.length) msg += '\n' + res.errors.join('\n');
+  $('#importResult').textContent = msg;
+  if (res.added > 0) $('#importText').value = '';
+  await refresh();
+};
+
+/* ================= PNG書き出し ================= */
+const exportCSS = () => `
+  .marker{stroke:#00000055;stroke-width:1}
+  .marker.done{opacity:.45}
+  .lbl text{font-family:sans-serif;font-size:${cur.labelSize}px;font-weight:700;fill:#1a202c;paint-order:stroke;stroke:#ffffff;stroke-width:6;stroke-linejoin:round}
+  .lbl.done text{fill:#718096;text-decoration:line-through}
+  .lbl line{stroke:#1a202c;stroke-width:2.5}
+  .lbl .lblbg{fill:#ffffffcc;stroke-width:1.5}
+  .donemark{font-family:sans-serif;font-size:30px}
+`;
+$('#miExport').onclick = async () => {
+  menu.hidden = true;
+  setView('map');
+  renderAll();
+  const dim = mapImages[cur.map];
+  if (!dim || !dim.ok || !overlayG) { alert('地図がありません'); return; }
+  const canvas = document.createElement('canvas');
+  canvas.width = dim.w;
+  canvas.height = dim.h;
+  const ctx = canvas.getContext('2d');
+  ctx.fillStyle = '#fff';
+  ctx.fillRect(0, 0, dim.w, dim.h);
+  ctx.globalAlpha = cur.mapOpacity / 100;
+  ctx.drawImage(dim.img, 0, 0);
+  ctx.globalAlpha = 1;
+  const clone = overlayG.cloneNode(true);
+  clone.querySelectorAll('.sel').forEach((el) => el.classList.remove('sel'));
+  const svgStr = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${dim.w} ${dim.h}" width="${dim.w}" height="${dim.h}">` +
+    `<style>${exportCSS()}</style>` + new XMLSerializer().serializeToString(clone) + '</svg>';
+  const url = URL.createObjectURL(new Blob([svgStr], { type: 'image/svg+xml' }));
+  await new Promise((res, rej) => {
+    const i = new Image();
+    i.onload = () => { ctx.drawImage(i, 0, 0, dim.w, dim.h); res(); };
+    i.onerror = rej;
+    i.src = url;
+  });
+  URL.revokeObjectURL(url);
+  const mapLabel = (state.maps.find((m) => m.id === cur.map) || {}).label || cur.map;
+  ctx.font = 'bold 44px sans-serif';
+  ctx.fillStyle = '#1a202c';
+  ctx.fillText(`${state.event.name} ${cur.day}日目 ${mapLabel}`, 24, 54);
+  canvas.toBlob((blob) => {
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(blob);
+    a.download = `comap_${state.event.id}_day${cur.day}_${cur.map}.png`;
+    a.click();
+    setTimeout(() => URL.revokeObjectURL(a.href), 5000);
+  }, 'image/png');
+};
+
+/* ================= 全体描画 ================= */
+function renderAll() {
+  // 保存済みの設定と入力欄の見た目を合わせる
+  $('#groupName').textContent = state.group ? state.group.name : '(なし)';
+  $('#miCalib').hidden = !state.me.admin; // ブロック枠は全グループ共通
+  $('#hideDone').checked = cur.hideDone;
+  $('#allDays').checked = cur.allDays;
+  $('#sortSel').value = cur.sort;
+  renderDayNav();
+  renderChips();
+  renderReqFilter();
+  if (cur.view === 'map') renderMap();
+  renderList();
+  setView(cur.view);
+  renderSyncBar();
+}
+
+async function refresh() {
+  await loadState();
+  renderAll();
+}
+
+(async function init() {
+  loadPrefs();
+  for (;;) {
+    try { await loadState(); break; } catch (e) {
+      if (e.status === 401) return;
+      online = false;
+      renderSyncBar();
+      await new Promise((r) => setTimeout(r, 5000));
+    }
+  }
+  online = true;
+  lastSync = new Date();
+  if (!state.maps.some((m) => m.id === cur.map) && state.maps.length) cur.map = state.maps[0].id;
+  if (cur.day > state.days.length) cur.day = 1;
+  form.day.replaceChildren(...state.days.map((_, i) => new Option(`${i + 1}日目`, i + 1)));
+  form.area.replaceChildren(...state.areas.map((a) => new Option(a, a)));
+  $('#importExample').textContent = state.event.example;
+  $('#importText').placeholder = `1\t${state.event.example}\tサンプルサークル\t絶対\t\t新刊`;
+  renderAll();
+  loadAllMaps();
+  startSync();
+  if (!state.group) openGroupDlg();
+  sync(); // 前回送れなかった購入チェックがあれば送る
+})();

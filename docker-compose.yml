@@ -1,0 +1,15 @@
+services:
+  comap:
+    build: .
+    container_name: comap
+    restart: unless-stopped
+    ports:
+      # Docker の公開ポートはホストのファイアウォールを通らずに外から届くため、既定はローカルのみ
+      - "${COMAP_LISTEN:-127.0.0.1:8321}:8080"
+    environment:
+      # 最初の起動で作る管理者。以後のパスワード変更は画面で行う
+      COMAP_ADMIN: ${COMAP_ADMIN:-admin}
+      COMAP_PASSWORD: ${COMAP_PASSWORD:?.env に COMAP_PASSWORD を設定してください}
+      COMAP_EVENT: ${COMAP_EVENT:-c109}
+    volumes:
+      - ./data:/data
