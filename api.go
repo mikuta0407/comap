@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"strconv"
 	"strings"
 )
@@ -101,6 +102,23 @@ func toHalfWidth(s string) string {
 	}, s)
 }
 
+// normalizeURL はリンクとして開ける URL だけを通す。https:// は省略できる。
+// javascript: などを通すと、同じグループの人が開いたときに実行されてしまう。
+func normalizeURL(s string) (string, error) {
+	s = strings.TrimSpace(s)
+	if s == "" {
+		return "", nil
+	}
+	if !strings.Contains(s, "://") {
+		s = "https://" + s
+	}
+	u, err := url.Parse(s)
+	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Hostname() == "" || len(s) > 2000 {
+		return "", errors.New("URL は http:// か https:// で始まるものを入れてください")
+	}
+	return u.String(), nil
+}
+
 func (ev *Event) normalizeCircle(c *Circle) {
 	c.Block = ev.normalizeBlock(c.Area, c.Block)
 	if c.Day < 1 || c.Day > len(ev.Days) {
@@ -142,6 +160,11 @@ func (s *Server) apiCreateCircle(w http.ResponseWriter, r *http.Request) {
 	}
 	c.ID = 0
 	s.ev.normalizeCircle(&c)
+	var err error
+	if c.URL, err = normalizeURL(c.URL); err != nil {
+		apiError(w, 400, err)
+		return
+	}
 	if err := s.db.createCircle(gid, &c); err != nil {
 		apiError(w, 500, err)
 		return

@@ -106,7 +106,10 @@ td.sp{font-family:ui-monospace,monospace;white-space:nowrap}
 .note-txt{color:var(--sub);white-space:pre-wrap}
 #totals{position:sticky;bottom:0;background:var(--dark);color:#fff;margin-top:.6rem;padding:.5rem .8rem;border-radius:9px;display:flex;gap:1.2rem;font-size:.9rem;flex-wrap:wrap}
 #totals b{color:var(--accent)}
-.jumpbtn{border:1px solid var(--line);background:#fff;border-radius:6px;cursor:pointer;font-size:.75rem;padding:.1rem .4rem;white-space:nowrap}
+.jumpbtn,.linkbtn{display:inline-block;border:1px solid var(--line);background:#fff;border-radius:6px;cursor:pointer;font-size:.75rem;padding:.1rem .4rem;white-space:nowrap}
+.linkbtn{color:#2b6cb0;text-decoration:none;margin-right:.35rem}
+.c-map{text-align:right;white-space:nowrap}
+#urlOpen{float:right;color:#2b6cb0}
 
 /* ---------- panel ---------- */
 #panel{position:fixed;top:0;right:0;bottom:0;width:min(400px,100vw);background:var(--panel);box-shadow:-6px 0 24px rgba(0,0,0,.18);z-index:40;overflow-y:auto;padding:0 1rem 2rem}
@@ -204,7 +207,7 @@ dialog code{background:#edf2f7;padding:0 .3em;border-radius:4px}
   table.ls input[type=checkbox]{width:22px;height:22px;flex:none}
   .item-line{padding:.2rem 0}
   .item-line .iname{flex:1}
-  .jumpbtn{font-size:.85rem;padding:.35rem .8rem}
+  .jumpbtn,.linkbtn{font-size:.85rem;padding:.35rem .8rem}
 }
 
 /* ---------- print ---------- */
@@ -215,5 +218,5 @@ dialog code{background:#edf2f7;padding:0 .3em;border-radius:4px}
   #listview{display:block!important}
   #totals{position:static;color:#000;background:#eee}
   #totals b{color:#000}
-  .jumpbtn{display:none}
+  .jumpbtn,.linkbtn{display:none}
 }

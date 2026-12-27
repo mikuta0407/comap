@@ -268,3 +268,46 @@ func TestCombinedSpace(t *testing.T) {
 		t.Errorf("got %v, want %v", got, want)
 	}
 }
+
+func TestCircleURL(t *testing.T) {
+	for in, want := range map[string]string{
+		"":                              "",
+		" https://example.com/a?b=c#d ": "https://example.com/a?b=c#d",
+		"http://example.com":            "http://example.com",
+		"example.com/おしながき":             "https://example.com/%E3%81%8A%E3%81%97%E3%81%AA%E3%81%8C%E3%81%8D",
+		"HTTPS://example.com":           "https://example.com",
+	} {
+		if got, err := normalizeURL(in); err != nil || got != want {
+			t.Errorf("%q → %q, %v(期待 %q)", in, got, err, want)
+		}
+	}
+	for _, in := range []string{"javascript:alert(1)", "javascript://example.com/%0aalert(1)", "data:text/html,x", "ftp://example.com", "https://", "お品書き https://example.com"} {
+		if got, err := normalizeURL(in); err == nil {
+			t.Errorf("%q が通った: %q", in, got)
+		}
+	}
+
+	a := newTestApp(t)
+	c := a.want(a.as("tok", 1, "POST", "/api/circles", `{"name":"x","url":"example.com/x"}`), 200, "追加")
+	path := fmt.Sprintf("/api/circles/%v", c["id"])
+	if got := a.want(a.as("tok", 1, "PATCH", path, `{"note":"n"}`), 200, "別の項目")["url"]; got != "https://example.com/x" {
+		t.Errorf("url が変わった: %v", got)
+	}
+	a.want(a.as("tok", 1, "PATCH", path, `{"url":"javascript:alert(1)"}`), 400, "不正な URL")
+	a.want(a.as("tok", 1, "POST", "/api/circles", `{"name":"y","url":"javascript:alert(1)"}`), 400, "不正な URL で追加")
+	state := a.want(a.as("tok", 1, "GET", "/api/state", ""), 200, "state")["circles"].([]any)
+	found := 0
+	for _, x := range state {
+		if x := x.(map[string]any); x["name"] == "y" {
+			t.Error("不正な URL のサークルが追加された")
+		} else if x["id"] == c["id"] && x["url"] == "https://example.com/x" {
+			found++
+		}
+	}
+	if found != 1 {
+		t.Errorf("state: %v", state)
+	}
+	if got := a.want(a.as("tok", 1, "PATCH", path, `{"url":""}`), 200, "消す")["url"]; got != "" {
+		t.Errorf("消えない: %v", got)
+	}
+}

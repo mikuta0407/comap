@@ -37,6 +37,7 @@ type Circle struct {
 	Requester    string   `json:"requester"`
 	MemoMode     string   `json:"memo_mode"`
 	Note         string   `json:"note"`
+	URL          string   `json:"url"` // 空か http(s) の URL
 	MapID        *string  `json:"map_id"`
 	PosX         *float64 `json:"pos_x"`
 	PosY         *float64 `json:"pos_y"`
@@ -123,6 +124,7 @@ func openDB(path string, ev *Event) (*DB, error) {
 		{"blocks", "event_id", "TEXT NOT NULL DEFAULT 'c109'"},
 		{"circles", "group_id", "INTEGER REFERENCES user_groups(id) ON DELETE CASCADE"},
 		{"user_groups", "personal_of", "INTEGER REFERENCES users(id) ON DELETE SET NULL"},
+		{"circles", "url", "TEXT NOT NULL DEFAULT ''"},
 		{"users", "raster", "INTEGER NOT NULL DEFAULT 0"},
 		{"sessions", "user_id", "INTEGER REFERENCES users(id) ON DELETE CASCADE"},
 	} {
@@ -145,7 +147,7 @@ func (db *DB) listCircles(gids ...int64) ([]Circle, error) {
 		return nil, err
 	}
 	rows, err := db.Query(`SELECT id,group_id,day,area,block,num,side,name,category,requester,memo_mode,note,
-		map_id,pos_x,pos_y,label_dx,label_dy,done_override FROM circles WHERE event_id=? AND group_id IN (SELECT value FROM json_each(?))
+		map_id,pos_x,pos_y,label_dx,label_dy,done_override,url FROM circles WHERE event_id=? AND group_id IN (SELECT value FROM json_each(?))
 		ORDER BY day,area,block,num,id`, db.ev.ID, string(ids))
 	if err != nil {
 		return nil, err
@@ -157,7 +159,7 @@ func (db *DB) listCircles(gids ...int64) ([]Circle, error) {
 		var c Circle
 		if err := rows.Scan(&c.ID, &c.GroupID, &c.Day, &c.Area, &c.Block, &c.Num, &c.Side, &c.Name, &c.Category,
 			&c.Requester, &c.MemoMode, &c.Note, &c.MapID, &c.PosX, &c.PosY, &c.LabelDX, &c.LabelDY,
-			&c.DoneOverride); err != nil {
+			&c.DoneOverride, &c.URL); err != nil {
 			return nil, err
 		}
 		c.Items = []Item{}
@@ -197,10 +199,10 @@ const canUse = `group_id IN (SELECT group_id FROM members WHERE user_id=?)`
 func getCircle(tx *sql.Tx, uid, id int64) (*Circle, error) {
 	c := Circle{Items: []Item{}}
 	err := tx.QueryRow(`SELECT id,group_id,day,area,block,num,side,name,category,requester,memo_mode,note,
-		map_id,pos_x,pos_y,label_dx,label_dy,done_override FROM circles WHERE id=? AND `+canUse, id, uid).Scan(
+		map_id,pos_x,pos_y,label_dx,label_dy,done_override,url FROM circles WHERE id=? AND `+canUse, id, uid).Scan(
 		&c.ID, &c.GroupID, &c.Day, &c.Area, &c.Block, &c.Num, &c.Side, &c.Name, &c.Category,
 		&c.Requester, &c.MemoMode, &c.Note, &c.MapID, &c.PosX, &c.PosY, &c.LabelDX, &c.LabelDY,
-		&c.DoneOverride)
+		&c.DoneOverride, &c.URL)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, errNotFound
 	}
@@ -239,10 +241,10 @@ func (db *DB) createCircle(gid int64, c *Circle) error {
 	}
 	defer tx.Rollback()
 	res, err := tx.Exec(`INSERT INTO circles(day,area,block,num,side,name,category,requester,memo_mode,note,
-		map_id,pos_x,pos_y,label_dx,label_dy,done_override,updated_at,event_id,group_id)
-		VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+		map_id,pos_x,pos_y,label_dx,label_dy,done_override,url,updated_at,event_id,group_id)
+		VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
 		c.Day, c.Area, c.Block, c.Num, c.Side, c.Name, c.Category, c.Requester, c.MemoMode, c.Note,
-		c.MapID, c.PosX, c.PosY, c.LabelDX, c.LabelDY, c.DoneOverride, time.Now().Format(time.RFC3339), db.ev.ID, gid)
+		c.MapID, c.PosX, c.PosY, c.LabelDX, c.LabelDY, c.DoneOverride, c.URL, time.Now().Format(time.RFC3339), db.ev.ID, gid)
 	if err != nil {
 		return err
 	}
@@ -292,10 +294,13 @@ func (db *DB) patchCircle(uid, id int64, body []byte) (*Circle, error) {
 	}
 	c.ID = id
 	db.ev.normalizeCircle(c)
+	if c.URL, err = normalizeURL(c.URL); err != nil {
+		return nil, badRequest{err}
+	}
 	if _, err := tx.Exec(`UPDATE circles SET day=?,area=?,block=?,num=?,side=?,name=?,category=?,requester=?,
-		memo_mode=?,note=?,map_id=?,pos_x=?,pos_y=?,label_dx=?,label_dy=?,done_override=?,updated_at=? WHERE id=?`,
+		memo_mode=?,note=?,map_id=?,pos_x=?,pos_y=?,label_dx=?,label_dy=?,done_override=?,url=?,updated_at=? WHERE id=?`,
 		c.Day, c.Area, c.Block, c.Num, c.Side, c.Name, c.Category, c.Requester, c.MemoMode, c.Note,
-		c.MapID, c.PosX, c.PosY, c.LabelDX, c.LabelDY, c.DoneOverride, time.Now().Format(time.RFC3339), id); err != nil {
+		c.MapID, c.PosX, c.PosY, c.LabelDX, c.LabelDY, c.DoneOverride, c.URL, time.Now().Format(time.RFC3339), id); err != nil {
 		return nil, err
 	}
 

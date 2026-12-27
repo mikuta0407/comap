@@ -39,6 +39,8 @@ function elt(name, attrs = {}, text) {
   return el;
 }
 function pad2(n) { return String(n).padStart(2, '0'); }
+// サーバーでも確かめているが、リンクにする前にもう一度見る
+function safeURL(u) { return /^https?:\/\//i.test(u || '') ? u : ''; }
 function spaceStr(c) { return `${c.area}${c.block}${pad2(c.num)}${c.side || ''}`; }
 
 let toastTimer = 0;
@@ -1091,6 +1093,10 @@ function openPanel(c) {
   form.name.value = c ? c.name : '';
   form.requester.value = c ? c.requester : '';
   form.note.value = c ? c.note : '';
+  form.url.value = c ? c.url : '';
+  const link = safeURL(c && c.url);
+  $('#urlOpen').hidden = !link;
+  $('#urlOpen').href = link || '#';
   setCatPick(c ? c.category : 'want');
   const mode = c ? c.memo_mode : 'items';
   form.querySelectorAll('[name=memo_mode]').forEach((r) => { r.checked = r.value === mode; });
@@ -1191,6 +1197,7 @@ function collectForm() {
     requester: form.requester.value.trim(),
     memo_mode: form.querySelector('[name=memo_mode]:checked')?.value || 'items',
     note: form.note.value,
+    url: form.url.value.trim(),
     done_override: form.querySelector('[name=done_override]:checked')?.value || 'auto',
     items,
   };
@@ -1342,7 +1349,7 @@ function renderList() {
       <td class="c-name"><span class="catdot" style="background:${catOf(c).color}"></span>${esc(c.name)}${state.all ? ` <span class="grp-badge">${esc(groupName(c.group_id))}</span>` : ''}${c.requester ? ` <span class="req-badge">${esc(c.requester)}</span>` : ''}</td>
       <td class="c-items">${cellHTML}</td>
       <td class="c-sub" style="text-align:right;white-space:nowrap">${sub ? '¥' + sub.toLocaleString() : ''}</td>
-      <td class="c-map">${onMap(c) ? `<button class="jumpbtn" data-cid="${c.id}">地図</button>` : ''}</td>
+      <td class="c-map">${safeURL(c.url) ? `<a class="linkbtn" href="${esc(c.url)}" target="_blank" rel="noopener noreferrer" title="${esc(c.url)}">URL ↗</a>` : ''}${onMap(c) ? `<button class="jumpbtn" data-cid="${c.id}">地図</button>` : ''}</td>
     </tr>`;
   }
   html += '</tbody></table>';
@@ -1501,7 +1508,7 @@ function listCSV(cs) {
     if (typeof v === 'string' && /^[=+\-@\t\r]/.test(s)) s = "'" + s; // 表計算ソフトに数式として実行させない
     return /[",\r\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
   };
-  const rows = [['日', 'スペース', 'サークル名', '分類', '依頼者', '完了', '品目', '単価', '数量', '小計', '品目の依頼者', '購入', 'メモ']];
+  const rows = [['日', 'スペース', 'サークル名', '分類', '依頼者', '完了', '品目', '単価', '数量', '小計', '品目の依頼者', '購入', 'メモ', 'URL']];
   if (state.all) rows[0].push('グループ');
   for (const c of cs) {
     const byItem = c.memo_mode === 'items';
@@ -1509,7 +1516,7 @@ function listCSV(cs) {
       const row = [c.day, spaceStr(c), c.name, catOf(c).label, c.requester, circleDone(c) ? '済' : ''];
       if (it) row.push(it.name, it.price, it.qty, it.price * it.qty, it.requester, it.purchased ? '済' : '');
       else row.push('', '', '', '', '', '');
-      row.push(byItem ? '' : c.note);
+      row.push(byItem ? '' : c.note, c.url);
       if (state.all) row.push(groupName(c.group_id));
       rows.push(row);
     }
