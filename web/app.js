@@ -21,7 +21,7 @@ let state = { me: {}, groups: [], group: null, event: {}, maps: [], areas: [], c
 let mapImages = {}; // map_id -> {img, w, h, ok}
 let cur = {
   day: 1, map: '', group: 0, view: 'map',
-  cats: new Set(CAT_KEYS), requester: '', hideDone: false,
+  cats: new Set(CAT_KEYS), requester: '', hideDone: false, rot: 0,
   calib: false, posEdit: false, sel: null, placing: null, allDays: false, sort: 'space',
 };
 const VIEW_DEFAULTS = { mapOpacity: 55, labelSize: 36 }; // 地図の濃さ(%)、ラベルの文字サイズ
@@ -101,7 +101,7 @@ function savePrefs() {
     localStorage.setItem('comap_prefs', JSON.stringify({
       day: cur.day, map: cur.map, group: cur.group, view: cur.view, cats: [...cur.cats], knownCats: CAT_KEYS,
       requester: cur.requester, hideDone: cur.hideDone, allDays: cur.allDays, sort: cur.sort,
-      mapOpacity: cur.mapOpacity, labelSize: cur.labelSize,
+      rot: cur.rot, mapOpacity: cur.mapOpacity, labelSize: cur.labelSize,
     }));
   } catch (e) {}
 }
@@ -122,6 +122,7 @@ function loadPrefs() {
     cur.hideDone = !!p.hideDone;
     cur.allDays = !!p.allDays;
     cur.sort = p.sort || 'space';
+    if ([1, 2, 3].includes(p.rot)) cur.rot = p.rot;
     if (p.mapOpacity >= 10 && p.mapOpacity <= 100) cur.mapOpacity = p.mapOpacity;
     if (p.labelSize >= 20 && p.labelSize <= 80) cur.labelSize = p.labelSize;
   } catch (e) {}
@@ -174,7 +175,36 @@ function placementMap(c) {
   const b = findBlockRect(c);
   return b ? b.map_id : null;
 }
+/* ---- 回転 ----
+ * 保存する位置と placementOnMap() は、元の地図の向き(地図座標)。
+ * 描画と操作は、時計回りに rot()×90度回した後の座標(画面座標)で行い、文字は回さない。 */
+function rot() { return cur.calib ? 0 : cur.rot; } // ブロック調整は元の向きで行う
+function viewDim(dim) { return rot() % 2 ? { w: dim.h, h: dim.w } : { w: dim.w, h: dim.h }; }
+function turn(x, y, r) { // 原点まわりに r×90度
+  return r === 1 ? { x: -y, y: x } : r === 2 ? { x: -x, y: -y } : r === 3 ? { x: y, y: -x } : { x, y };
+}
+function toView(p, dim, r = rot()) {
+  const q = turn(p.x - dim.w / 2, p.y - dim.h / 2, r);
+  const odd = r % 2;
+  return { x: q.x + (odd ? dim.h : dim.w) / 2, y: q.y + (odd ? dim.w : dim.h) / 2 };
+}
+function toMap(p, dim, r = rot()) {
+  const odd = r % 2;
+  const q = turn(p.x - (odd ? dim.h : dim.w) / 2, p.y - (odd ? dim.w : dim.h) / 2, (4 - r) % 4);
+  return { x: q.x + dim.w / 2, y: q.y + dim.h / 2 };
+}
+// 地図座標で描いたもの(画像・壁・柱)を画面座標に移す transform
+function viewTransform(dim) {
+  const o = toView({ x: 0, y: 0 }, dim);
+  return `translate(${o.x} ${o.y}) rotate(${rot() * 90})`;
+}
 function placement(c) {
+  const p = placementOnMap(c);
+  if (!p) return null;
+  const q = toView(p, mapImages[p.map]);
+  return rot() % 2 ? { ...p, ...q, cw: p.ch, ch: p.cw } : { ...p, ...q };
+}
+function placementOnMap(c) {
   if (c.pos_x != null && c.pos_y != null && c.map_id) {
     const dim = mapImages[c.map_id];
     if (!dim || !dim.ok) return null;
@@ -228,8 +258,17 @@ function circleVisible(c) {
  * 手動で動かしたラベルは固定し、残りを登録順に、空いている場所へ置いていく。
  * 登録順なので、後からサークルを足しても既存のラベルはほとんど動かない。 */
 let labelPos = new Map(); // circle id -> マーカー中心から見たラベル文字の基準点 [dx, dy]
+let labelBB = new Map(); // circle id -> 基準点から見た文字の範囲
+// 手で動かしたラベルは、マーカーから見た文字の中心の向きを地図と一緒に回す
+function turnOffset(c, dx, dy, r) {
+  const bb = labelBB.get(c.id);
+  if (!r || !bb) return [dx, dy];
+  const mx = bb.x + bb.width / 2, my = bb.y + bb.height / 2;
+  const q = turn(dx + mx, dy + my, r);
+  return [q.x - mx, q.y - my];
+}
 function labelOffset(c) {
-  if (c.label_dx != null && c.label_dy != null) return [c.label_dx, c.label_dy];
+  if (c.label_dx != null && c.label_dy != null) return turnOffset(c, c.label_dx, c.label_dy, rot());
   return labelPos.get(c.id) || [40, -40];
 }
 const PAD_X = 7, PAD_Y = 4; // 文字と枠の間
@@ -263,7 +302,7 @@ function layoutLabels(labels, dim) {
   const placed = [];
   const put = (l, box) => { l.box = box; l.end = leaderEnd(l.p, box); placed.push(l); };
   const isManual = (l) => l.c.label_dx != null && l.c.label_dy != null;
-  for (const l of labels) if (isManual(l)) put(l, boxAt(l, l.c.label_dx, l.c.label_dy));
+  for (const l of labels) if (isManual(l)) put(l, boxAt(l, ...labelOffset(l.c)));
 
   const fs = cur.labelSize;
   for (const l of labels.filter((x) => !isManual(x)).sort((a, b) => a.c.id - b.c.id)) {
@@ -534,8 +573,9 @@ function toSvg(cx, cy) {
 function zoomAt(cx, cy, factor) {
   const dim = mapImages[cur.map];
   const p = toSvg(cx, cy);
-  const minW = dim ? dim.w * 0.03 : 50;
-  const maxW = dim ? dim.w * 3 : 100000;
+  const full = dim ? viewDim(dim).w : 0;
+  const minW = full ? full * 0.03 : 50;
+  const maxW = full ? full * 3 : 100000;
   const nw = Math.min(maxW, Math.max(minW, vb.w * factor));
   const f = nw / vb.w;
   vb.w *= f; vb.h *= f;
@@ -545,6 +585,22 @@ function zoomAt(cx, cy, factor) {
   vb.x = p.x - (cx - r.left - (cw - k * vb.w) / 2) / k;
   vb.y = p.y - (cy - r.top - (ch - k * vb.h) / 2) / k;
   applyVB();
+}
+
+// 回転後も同じ場所を同じ大きさで見せる。全体が見えていたときは、全体が収まるようにする
+function turnedVB(old, dim) {
+  const r = rot(), v = viewDim(dim);
+  if (old && (old.rot || 0) === r) return old;
+  const fit = { x: 0, y: 0, w: v.w, h: v.h, rot: r };
+  const cw = svg.clientWidth, ch = svg.clientHeight;
+  if (!old || !cw || !ch) return fit;
+  const was = old.rot || 0;
+  const k = Math.min(cw / old.w, ch / old.h);
+  const kFit = was % 2 ? Math.min(cw / dim.h, ch / dim.w) : Math.min(cw / dim.w, ch / dim.h);
+  if (k <= kFit * 1.05) return fit;
+  const p = toView(toMap({ x: old.x + old.w / 2, y: old.y + old.h / 2 }, dim, was), dim, r);
+  const f = Math.min(cw / v.w, ch / v.h) / k;
+  return { x: p.x - v.w * f / 2, y: p.y - v.h * f / 2, w: v.w * f, h: v.h * f, rot: r };
 }
 
 function renderMapTabs() {
@@ -582,12 +638,13 @@ function renderMap() {
     renderUnplaced();
     return;
   }
-  if (!vbByMap[cur.map]) vbByMap[cur.map] = { x: 0, y: 0, w: dim.w, h: dim.h };
-  vb = vbByMap[cur.map];
+  vb = vbByMap[cur.map] = turnedVB(vbByMap[cur.map], dim);
   applyVB();
+  $('#rotateBtn').hidden = cur.calib;
   imageEl = elt('image', { href: dim.src, x: 0, y: 0, width: dim.w, height: dim.h });
-  svg.appendChild(elt('rect', { x: 0, y: 0, width: dim.w, height: dim.h, fill: '#fff' })); // 薄くしたとき白に近づける
-  svg.appendChild(imageEl);
+  const base = elt('g', { transform: viewTransform(dim) });
+  base.append(elt('rect', { x: 0, y: 0, width: dim.w, height: dim.h, fill: '#fff' }), imageEl); // 薄くしたとき白に近づける
+  svg.appendChild(base);
   if (showVector()) svg.appendChild(vectorMap(cur.map, dim));
   applyViewSettings();
   overlayG = elt('g', { id: 'overlayG' });
@@ -643,8 +700,9 @@ function renderOverlay() {
     labels.push(l);
   }
   // 文字の実寸を測ってから、重ならない位置を決める
-  for (const l of labels) l.bb = l.txt.getBBox();
-  layoutLabels(labels, dim);
+  labelBB = new Map();
+  for (const l of labels) labelBB.set(l.c.id, l.bb = l.txt.getBBox());
+  layoutLabels(labels, viewDim(dim));
   for (const { c, p, box, end, line, bg, txt } of labels) {
     const [dx, dy] = labelOffset(c);
     txt.setAttribute('x', p.x + dx);
@@ -695,15 +753,16 @@ function showVector() {
 }
 function vectorMap(mapId, dim) {
   const hit = vectorCache[mapId];
-  if (hit && hit.blocks === state.blocks && hit.w === dim.w) return hit.g;
+  if (hit && hit.blocks === state.blocks && hit.w === dim.w && hit.rot === rot()) return hit.g;
   const area = mapArea(mapId);
   const g = elt('g', { 'pointer-events': 'none', 'font-family': 'sans-serif', 'text-anchor': 'middle' });
   const mine = state.blocks.filter((b) => b.map_id === mapId)
     .map((b) => ({ b, x: b.x * dim.w, y: b.y * dim.h, w: b.w * dim.w, h: b.h * dim.h }));
   const { halls = [], pillars = [], walls = [], lines = [] } = (state.scenery || {})[mapId] || {};
   const rects = (list) => list.map(([x, y, w, h]) => `M${x * dim.w} ${y * dim.h}h${w * dim.w}v${h * dim.h}h${-w * dim.w}z`).join('');
-  g.append(elt('path', { d: rects(walls), fill: '#cbd5e0', stroke: '#cbd5e0', 'stroke-width': 1 }), // 線は、分けた矩形のすき間を埋める
-    elt('path', { d: lines.map(([a, b, c, d]) => `M${a * dim.w} ${b * dim.h}L${c * dim.w} ${d * dim.h}`).join(''), stroke: '#cbd5e0', 'stroke-width': 14 }));
+  const transform = viewTransform(dim);
+  g.append(elt('path', { transform, d: rects(walls), fill: '#cbd5e0', stroke: '#cbd5e0', 'stroke-width': 1 }), // 線は、分けた矩形のすき間を埋める
+    elt('path', { transform, d: lines.map(([a, b, c, d]) => `M${a * dim.w} ${b * dim.h}L${c * dim.w} ${d * dim.h}`).join(''), stroke: '#cbd5e0', 'stroke-width': 14 }));
   let desks = '', halves = '';
   const nums = elt('g', { fill: '#4a5568' });
   for (const { b } of mine) {
@@ -723,15 +782,16 @@ function vectorMap(mapId, dim) {
   }
   g.append(elt('path', { d: desks, fill: '#f7fafc', stroke: '#2d3748', 'stroke-width': 1.5 }),
     elt('path', { d: halves, stroke: '#718096', 'stroke-width': 1 }), nums,
-    elt('path', { d: rects(pillars), fill: '#2d3748', opacity: 0.75 }));
+    elt('path', { transform, d: rects(pillars), fill: '#2d3748', opacity: 0.75 }));
   const names = blockNames(mine).concat(halls.map((h) => ({ text: h.name, x: h.x * dim.w, y: h.y * dim.h, size: 72 })));
-  for (const { text, x, y, size } of names) {
+  for (const { text, size, ...at } of names) {
+    const { x, y } = toView(at, dim);
     g.appendChild(elt('text', {
       x, y: y + size * 0.36, 'font-size': size, 'font-weight': 700, fill: '#1a202c',
       stroke: '#fff', 'stroke-width': size / 7, 'stroke-linejoin': 'round', 'paint-order': 'stroke', // 壁や柱の上でも読める
     }, text));
   }
-  vectorCache[mapId] = { blocks: state.blocks, w: dim.w, g };
+  vectorCache[mapId] = { blocks: state.blocks, w: dim.w, rot: rot(), g };
   return g;
 }
 // ブロック名を書く場所。島は縦の並びの一番広いすき間(無ければ下)、壁は会場の外側
@@ -889,6 +949,10 @@ svg.addEventListener('pointermove', (e) => {
   }
 });
 
+function mapPos(p, dim) {
+  const q = toMap(p, dim);
+  return { pos_x: q.x / dim.w, pos_y: q.y / dim.h };
+}
 async function pointerUp(e) {
   if (!pointers.has(e.pointerId)) return;
   pointers.delete(e.pointerId);
@@ -904,12 +968,12 @@ async function pointerUp(e) {
     if (d.cid && !d.moved) selectCircle(d.cid);
   } else if (d.type === 'place' && !d.moved && cur.placing) {
     const id = cur.placing;
-    if (await patchCircle(id, { map_id: cur.map, pos_x: p.x / dim.w, pos_y: p.y / dim.h })) stopPlacing();
+    if (await patchCircle(id, { map_id: cur.map, ...mapPos(p, dim) })) stopPlacing();
   } else if (d.type === 'marker') {
     if (d.moved) {
       const base = placement(d.c);
       await patchCircle(d.c.id, {
-        map_id: cur.map, pos_x: (base.x + d.dx) / dim.w, pos_y: (base.y + d.dy) / dim.h,
+        map_id: cur.map, ...mapPos({ x: base.x + d.dx, y: base.y + d.dy }, dim),
       });
     } else {
       selectCircle(d.c.id);
@@ -917,7 +981,8 @@ async function pointerUp(e) {
   } else if (d.type === 'label') {
     if (d.moved) {
       const [ldx, ldy] = labelOffset(d.c);
-      await patchCircle(d.c.id, { label_dx: ldx + d.dx, label_dy: ldy + d.dy });
+      const [dx, dy] = turnOffset(d.c, ldx + d.dx, ldy + d.dy, (4 - rot()) % 4);
+      await patchCircle(d.c.id, { label_dx: dx, label_dy: dy });
     } else {
       selectCircle(d.c.id);
     }
@@ -1332,7 +1397,8 @@ async function jumpToCircle(id) {
   const p = placement(c);
   if (!p) return;
   const dim = mapImages[mapId];
-  vb.w = dim.w / 4; vb.h = dim.h / 4;
+  const v = viewDim(dim);
+  vb.w = v.w / 4; vb.h = v.h / 4;
   vb.x = p.x - vb.w / 2; vb.y = p.y - vb.h / 2;
   applyVB();
 }
@@ -1388,6 +1454,12 @@ function changeView(settings) {
   if ('labelSize' in settings) renderOverlay();
   savePrefs();
 }
+$('#rotateBtn').onclick = () => {
+  if (drag || pointers.size) return;
+  cur.rot = (cur.rot + 1) % 4;
+  savePrefs();
+  renderMap();
+};
 $('#miVector').onclick = () => {
   menu.hidden = true;
   cur.vector = !cur.vector; // 開いている間だけ。最初の表示は表示設定で選ぶ
@@ -1623,24 +1695,30 @@ $('#miExport').onclick = async () => {
   const dim = mapImages[cur.map];
   if (!dim || !dim.ok || !overlayG) { alert('地図がありません'); return; }
   const canvas = document.createElement('canvas');
-  canvas.width = dim.w;
-  canvas.height = dim.h;
+  const v = viewDim(dim);
+  canvas.width = v.w;
+  canvas.height = v.h;
   const ctx = canvas.getContext('2d');
   ctx.fillStyle = '#fff';
-  ctx.fillRect(0, 0, dim.w, dim.h);
+  ctx.fillRect(0, 0, v.w, v.h);
   if (!showVector()) {
     ctx.globalAlpha = cur.mapOpacity / 100;
+    const o = toView({ x: 0, y: 0 }, dim);
+    ctx.save();
+    ctx.translate(o.x, o.y);
+    ctx.rotate(rot() * Math.PI / 2);
     ctx.drawImage(dim.img, 0, 0);
+    ctx.restore();
     ctx.globalAlpha = 1;
   }
   const clone = overlayG.cloneNode(true);
   clone.querySelectorAll('.sel').forEach((el) => el.classList.remove('sel'));
-  const svgStr = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${dim.w} ${dim.h}" width="${dim.w}" height="${dim.h}">` +
+  const svgStr = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${v.w} ${v.h}" width="${v.w}" height="${v.h}">` +
     `<style>${exportCSS()}</style>` + (showVector() ? new XMLSerializer().serializeToString(vectorMap(cur.map, dim)) : '') + new XMLSerializer().serializeToString(clone) + '</svg>';
   const url = URL.createObjectURL(new Blob([svgStr], { type: 'image/svg+xml' }));
   await new Promise((res, rej) => {
     const i = new Image();
-    i.onload = () => { ctx.drawImage(i, 0, 0, dim.w, dim.h); res(); };
+    i.onload = () => { ctx.drawImage(i, 0, 0, v.w, v.h); res(); };
     i.onerror = rej;
     i.src = url;
   });
