@@ -101,7 +101,7 @@ function savePrefs() {
     localStorage.setItem('comap_prefs', JSON.stringify({
       day: cur.day, map: cur.map, group: cur.group, view: cur.view, cats: [...cur.cats], knownCats: CAT_KEYS,
       requester: cur.requester, hideDone: cur.hideDone, allDays: cur.allDays, sort: cur.sort,
-      mapOpacity: cur.mapOpacity, labelSize: cur.labelSize,
+      vector: cur.vector, mapOpacity: cur.mapOpacity, labelSize: cur.labelSize,
     }));
   } catch (e) {}
 }
@@ -122,6 +122,7 @@ function loadPrefs() {
     cur.hideDone = !!p.hideDone;
     cur.allDays = !!p.allDays;
     cur.sort = p.sort || 'space';
+    cur.vector = !!p.vector;
     if (p.mapOpacity >= 10 && p.mapOpacity <= 100) cur.mapOpacity = p.mapOpacity;
     if (p.labelSize >= 20 && p.labelSize <= 80) cur.labelSize = p.labelSize;
   } catch (e) {}
@@ -552,7 +553,8 @@ function renderMapTabs() {
 
 function applyViewSettings() {
   svg.style.setProperty('--label-size', cur.labelSize + 'px');
-  if (imageEl) imageEl.setAttribute('opacity', cur.mapOpacity / 100);
+  if (imageEl) imageEl.setAttribute('opacity', cur.vector ? 0 : cur.mapOpacity / 100);
+  $('#miVector').classList.toggle('on', !!cur.vector);
   $('#setOpacity').value = cur.mapOpacity;
   $('#setOpacityVal').textContent = cur.mapOpacity + '%';
   $('#setLabel').value = cur.labelSize;
@@ -577,6 +579,7 @@ function renderMap() {
   imageEl = elt('image', { href: dim.src, x: 0, y: 0, width: dim.w, height: dim.h });
   svg.appendChild(elt('rect', { x: 0, y: 0, width: dim.w, height: dim.h, fill: '#fff' })); // 薄くしたとき白に近づける
   svg.appendChild(imageEl);
+  if (cur.vector) svg.appendChild(vectorMap(cur.map, dim));
   applyViewSettings();
   overlayG = elt('g', { id: 'overlayG' });
   calibG = elt('g', { id: 'calibG' });
@@ -674,6 +677,68 @@ function stopPlacing() {
 }
 
 /* ================= キャリブレーション描画 ================= */
+/* ---- 図形だけの地図 ----
+ * マーカーと同じ placement() で机を描く。画像と見比べれば、位置のズレも確かめられる。 */
+let vectorCache = {};
+function vectorMap(mapId, dim) {
+  const hit = vectorCache[mapId];
+  if (hit && hit.blocks === state.blocks && hit.w === dim.w) return hit.g;
+  const area = mapArea(mapId);
+  const g = elt('g', { 'pointer-events': 'none', 'font-family': 'sans-serif', 'text-anchor': 'middle' });
+  const mine = state.blocks.filter((b) => b.map_id === mapId)
+    .map((b) => ({ b, x: b.x * dim.w, y: b.y * dim.h, w: b.w * dim.w, h: b.h * dim.h }));
+  let desks = '', halves = '';
+  const nums = elt('g', { fill: '#4a5568' });
+  for (const { b } of mine) {
+    for (let num = b.nfrom; num <= b.nto; num++) {
+      const c = { area, block: b.block, num, side: '' };
+      if (!blockHasNum(b, num) || findBlockRect(c) !== b) continue;
+      const p = placement(c), a = placement({ ...c, side: 'a' });
+      const x = p.x - p.cw / 2, y = p.y - p.ch / 2;
+      desks += `M${x} ${y}h${p.cw}v${p.ch}h${-p.cw}z`;
+      // a / b の境目は、番号に重ならないよう両端の目盛りで示す
+      const tx = p.cw * 0.17, ty = p.ch * 0.17;
+      if (a.cw === p.cw) halves += `M${x} ${p.y}h${tx}M${x + p.cw} ${p.y}h${-tx}`; // 上下に分かれる
+      else if (a.ch === p.ch) halves += `M${p.x} ${y}v${ty}M${p.x} ${y + p.ch}v${-ty}`; // 左右に分かれる
+      const size = Math.min(p.cw * 0.6, p.ch * 0.7);
+      nums.appendChild(elt('text', { x: p.x, y: p.y + size * 0.36, 'font-size': size }, num));
+    }
+  }
+  g.append(elt('path', { d: desks, fill: '#f7fafc', stroke: '#2d3748', 'stroke-width': 1.5 }),
+    elt('path', { d: halves, stroke: '#718096', 'stroke-width': 1 }), nums);
+  for (const { text, x, y, size } of blockNames(mine)) {
+    g.appendChild(elt('text', { x, y: y + size * 0.36, 'font-size': size, 'font-weight': 700, fill: '#1a202c' }, text));
+  }
+  vectorCache[mapId] = { blocks: state.blocks, w: dim.w, g };
+  return g;
+}
+// ブロック名を書く場所。島は縦の並びの一番広いすき間(無ければ下)、壁は会場の外側
+function blockNames(rects) {
+  const out = [], columns = {};
+  const mid = (Math.min(...rects.map((r) => r.x)) + Math.max(...rects.map((r) => r.x + r.w))) / 2;
+  const midY = (Math.min(...rects.map((r) => r.y)) + Math.max(...rects.map((r) => r.y + r.h))) / 2;
+  for (const r of rects) {
+    const cx = r.x + r.w / 2, cy = r.y + r.h / 2;
+    if (!oneColumn(r.b)) { (columns[r.b.block] ||= []).push(r); continue; }
+    const size = 28;
+    const at = r.b.orient === 'h'
+      ? { x: cx, y: cy + (r.h / 2 + 20) * (cy < midY ? -1 : 1) }
+      : { x: cx + (r.w / 2 + (r.b.orient === 'd' ? 0 : 20)) * (cx < mid ? -1 : 1), y: cy };
+    // 1机ずつ離れた壁では、名前が混み合わないよう間引く
+    if (!out.some((o) => o.text === r.b.block && Math.hypot(o.x - at.x, o.y - at.y) < 70)) out.push({ text: r.b.block, size, ...at });
+  }
+  for (const [text, rs] of Object.entries(columns)) {
+    rs.sort((p, q) => p.y - q.y);
+    const last = rs[rs.length - 1];
+    let y = last.y + last.h + 28, gap = 44;
+    for (let i = 1; i < rs.length; i++) {
+      const top = rs[i - 1].y + rs[i - 1].h;
+      if (rs[i].y - top > gap) { gap = rs[i].y - top; y = top + gap / 2; }
+    }
+    out.push({ text, x: last.x + last.w / 2, y, size: 42 });
+  }
+  return out;
+}
 function renderCalib() {
   if (!calibG) return;
   calibG.innerHTML = '';
@@ -1301,6 +1366,13 @@ function changeView(settings) {
   if ('labelSize' in settings) renderOverlay();
   savePrefs();
 }
+$('#miVector').onclick = () => {
+  menu.hidden = true;
+  cur.vector = !cur.vector;
+  setView('map');
+  renderAll();
+  savePrefs();
+};
 $('#setOpacity').addEventListener('input', (e) => changeView({ mapOpacity: Number(e.target.value) }));
 $('#setLabel').addEventListener('input', (e) => changeView({ labelSize: Number(e.target.value) }));
 $('#viewReset').onclick = () => changeView({ ...VIEW_DEFAULTS });
@@ -1525,13 +1597,15 @@ $('#miExport').onclick = async () => {
   const ctx = canvas.getContext('2d');
   ctx.fillStyle = '#fff';
   ctx.fillRect(0, 0, dim.w, dim.h);
-  ctx.globalAlpha = cur.mapOpacity / 100;
-  ctx.drawImage(dim.img, 0, 0);
-  ctx.globalAlpha = 1;
+  if (!cur.vector) {
+    ctx.globalAlpha = cur.mapOpacity / 100;
+    ctx.drawImage(dim.img, 0, 0);
+    ctx.globalAlpha = 1;
+  }
   const clone = overlayG.cloneNode(true);
   clone.querySelectorAll('.sel').forEach((el) => el.classList.remove('sel'));
   const svgStr = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${dim.w} ${dim.h}" width="${dim.w}" height="${dim.h}">` +
-    `<style>${exportCSS()}</style>` + new XMLSerializer().serializeToString(clone) + '</svg>';
+    `<style>${exportCSS()}</style>` + (cur.vector ? new XMLSerializer().serializeToString(vectorMap(cur.map, dim)) : '') + new XMLSerializer().serializeToString(clone) + '</svg>';
   const url = URL.createObjectURL(new Blob([svgStr], { type: 'image/svg+xml' }));
   await new Promise((res, rej) => {
     const i = new Image();
