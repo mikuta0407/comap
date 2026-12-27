@@ -270,3 +270,21 @@ func TestUpgradeFromSharedPassword(t *testing.T) {
 		t.Error("ユーザーの無いセッションが有効")
 	}
 }
+
+func TestVectorSetting(t *testing.T) {
+	a := newTestApp(t)
+	bob := a.register("bob")
+	vector := func(token string) any {
+		return a.want(a.as(token, 0, "GET", "/api/state", ""), 200, "state")["me"].(map[string]any)["vector"]
+	}
+	a.want(a.as(bob, 0, "PATCH", "/api/me", `{"vector":true}`), 200, "設定")
+	a.want(a.as(bob, 0, "PATCH", "/api/me", `{}`), 200, "項目なしでは変わらない")
+	if vector(bob) != true || vector("tok") != nil {
+		t.Errorf("bob %v, admin %v", vector(bob), vector("tok"))
+	}
+	a.want(a.as(bob, 0, "PATCH", "/api/me", `{"vector":false}`), 200, "戻す")
+	if vector(bob) != nil {
+		t.Error("戻らない")
+	}
+	a.want(a.as("", 0, "PATCH", "/api/me", `{"vector":true}`), 401, "未ログイン")
+}

@@ -75,6 +75,7 @@ docker compose exec comap comap -data /data -reset-password 名前
 全員がログインし直しになるので、同行者には登録リンクと参加リンクを送る。
 
 地図は、メニューの「図形だけで表示」で、画像を使わない表示に切り替えられる(PNG 書き出しにも反映される)。
+開いたときにどちらを出すかは「表示設定」で選べ、アカウントに保存される。
 
 ## 地図の著作権
 
@@ -191,7 +192,15 @@ done
 ```
 
 できた `_assigned.png` で、番号が合っているか必ず目で確かめる。
-既知の欠番は、東ア89〜92 と 西あ16〜21。
+
+図形だけの表示に描く柱・壁・ホール名は `scenery.json`(省略可)にある。位置は地図の幅と高さに対する割合。
+
+```sh
+venv/bin/python tools/detect_scenery.py events/c109/calibration.py events/c109/blocks.json \
+    data/maps/c109 events/c109/scenery.json
+```
+
+既知の欠番は、東ア89〜92、西あ16〜21、西あ・西め62〜65。
 
 ## ライセンス
 

@@ -28,6 +28,7 @@ type Event struct {
 	Example string     `json:"example"` // 入力例に使うスペース番号
 
 	Blocks  []BlockRect    `json:"-"` // blocks.json(省略可)
+	Scenery map[string]any `json:"-"` // scenery.json(省略可)。図形だけの表示に描く柱など
 	spaceRe *regexp.Regexp // 「東ア01a」形式の解釈
 }
 
@@ -81,6 +82,13 @@ func loadEvent(dataDir, id string) (*Event, error) {
 	}
 	if err != nil && !errors.Is(err, fs.ErrNotExist) {
 		return nil, fmt.Errorf("%s/blocks.json: %w", id, err)
+	}
+	raw, err = fs.ReadFile(fsys, "scenery.json")
+	if err == nil {
+		err = json.Unmarshal(raw, &ev.Scenery)
+	}
+	if err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return nil, fmt.Errorf("%s/scenery.json: %w", id, err)
 	}
 	if err := ev.init(); err != nil {
 		return nil, fmt.Errorf("%s/event.json: %w", id, err)

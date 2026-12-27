@@ -234,6 +234,21 @@ func (s *Server) apiResetPassword(w http.ResponseWriter, r *http.Request) {
 
 /* ---- アカウント ---- */
 
+// apiUpdateMe は、どの端末でも同じにしたい本人の設定を保存する
+func (s *Server) apiUpdateMe(w http.ResponseWriter, r *http.Request) {
+	var req struct{ Vector *bool }
+	if !readJSON(w, r, &req) {
+		return
+	}
+	if req.Vector != nil {
+		if _, err := s.db.Exec(`UPDATE users SET vector=? WHERE id=?`, *req.Vector, userOf(r).ID); err != nil {
+			apiError(w, 500, err)
+			return
+		}
+	}
+	done(w, nil)
+}
+
 func (s *Server) apiChangePassword(w http.ResponseWriter, r *http.Request) {
 	var req struct{ Current, Password string }
 	if !readJSON(w, r, &req) {

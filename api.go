@@ -63,6 +63,7 @@ func (s *Server) apiState(w http.ResponseWriter, r *http.Request) {
 		"all":     all,
 	}
 	if r.URL.Query().Get("lite") == "" {
+		state["scenery"] = s.ev.Scenery
 		if state["blocks"], err = s.db.listBlocks(); err != nil {
 			apiError(w, 500, err)
 			return

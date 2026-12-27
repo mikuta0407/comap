@@ -34,7 +34,7 @@ func TestBundledC109(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if ev.Name != "C109" || len(ev.Days) != 3 || len(ev.Maps) != 4 || len(ev.Blocks) != 459 {
+	if ev.Name != "C109" || len(ev.Days) != 3 || len(ev.Maps) != 4 || len(ev.Blocks) != 463 {
 		t.Fatalf("%s days=%d maps=%d blocks=%d", ev.Name, len(ev.Days), len(ev.Maps), len(ev.Blocks))
 	}
 	if ev.spaceRe.FindStringSubmatch(ev.Example) == nil {
@@ -73,7 +73,7 @@ func TestCustomEventIsSeparate(t *testing.T) {
 
 	a := open("c109")
 	a.seed()
-	if c, b := count(a); c != 1 || b != 459 {
+	if c, b := count(a); c != 1 || b != 463 {
 		t.Fatalf("c109: %d, %d", c, b)
 	}
 	if n, err := a.s.db.seedBlocks(); n != 0 || err != nil {
@@ -101,7 +101,7 @@ func TestCustomEventIsSeparate(t *testing.T) {
 
 	a = open("c109")
 	defer a.s.db.Close()
-	if c, b := count(a); c != 1 || b != 459 {
+	if c, b := count(a); c != 1 || b != 463 {
 		t.Fatalf("戻した後の c109: %d, %d", c, b)
 	}
 }

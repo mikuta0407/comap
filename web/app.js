@@ -101,7 +101,7 @@ function savePrefs() {
     localStorage.setItem('comap_prefs', JSON.stringify({
       day: cur.day, map: cur.map, group: cur.group, view: cur.view, cats: [...cur.cats], knownCats: CAT_KEYS,
       requester: cur.requester, hideDone: cur.hideDone, allDays: cur.allDays, sort: cur.sort,
-      vector: cur.vector, mapOpacity: cur.mapOpacity, labelSize: cur.labelSize,
+      mapOpacity: cur.mapOpacity, labelSize: cur.labelSize,
     }));
   } catch (e) {}
 }
@@ -122,7 +122,6 @@ function loadPrefs() {
     cur.hideDone = !!p.hideDone;
     cur.allDays = !!p.allDays;
     cur.sort = p.sort || 'space';
-    cur.vector = !!p.vector;
     if (p.mapOpacity >= 10 && p.mapOpacity <= 100) cur.mapOpacity = p.mapOpacity;
     if (p.labelSize >= 20 && p.labelSize <= 80) cur.labelSize = p.labelSize;
   } catch (e) {}
@@ -564,6 +563,7 @@ function applyViewSettings() {
   svg.style.setProperty('--label-size', cur.labelSize + 'px');
   if (imageEl) imageEl.setAttribute('opacity', cur.vector ? 0 : cur.mapOpacity / 100);
   $('#miVector').classList.toggle('on', !!cur.vector);
+  $('#setVector').value = state.me.vector ? '1' : '';
   $('#setOpacity').value = cur.mapOpacity;
   $('#setOpacityVal').textContent = cur.mapOpacity + '%';
   $('#setLabel').value = cur.labelSize;
@@ -696,6 +696,10 @@ function vectorMap(mapId, dim) {
   const g = elt('g', { 'pointer-events': 'none', 'font-family': 'sans-serif', 'text-anchor': 'middle' });
   const mine = state.blocks.filter((b) => b.map_id === mapId)
     .map((b) => ({ b, x: b.x * dim.w, y: b.y * dim.h, w: b.w * dim.w, h: b.h * dim.h }));
+  const { halls = [], pillars = [], walls = [], lines = [] } = (state.scenery || {})[mapId] || {};
+  const rects = (list) => list.map(([x, y, w, h]) => `M${x * dim.w} ${y * dim.h}h${w * dim.w}v${h * dim.h}h${-w * dim.w}z`).join('');
+  g.append(elt('path', { d: rects(walls), fill: '#cbd5e0', stroke: '#cbd5e0', 'stroke-width': 1 }), // 線は、分けた矩形のすき間を埋める
+    elt('path', { d: lines.map(([a, b, c, d]) => `M${a * dim.w} ${b * dim.h}L${c * dim.w} ${d * dim.h}`).join(''), stroke: '#cbd5e0', 'stroke-width': 14 }));
   let desks = '', halves = '';
   const nums = elt('g', { fill: '#4a5568' });
   for (const { b } of mine) {
@@ -714,9 +718,14 @@ function vectorMap(mapId, dim) {
     }
   }
   g.append(elt('path', { d: desks, fill: '#f7fafc', stroke: '#2d3748', 'stroke-width': 1.5 }),
-    elt('path', { d: halves, stroke: '#718096', 'stroke-width': 1 }), nums);
-  for (const { text, x, y, size } of blockNames(mine)) {
-    g.appendChild(elt('text', { x, y: y + size * 0.36, 'font-size': size, 'font-weight': 700, fill: '#1a202c' }, text));
+    elt('path', { d: halves, stroke: '#718096', 'stroke-width': 1 }), nums,
+    elt('path', { d: rects(pillars), fill: '#2d3748', opacity: 0.75 }));
+  const names = blockNames(mine).concat(halls.map((h) => ({ text: h.name, x: h.x * dim.w, y: h.y * dim.h, size: 72 })));
+  for (const { text, x, y, size } of names) {
+    g.appendChild(elt('text', {
+      x, y: y + size * 0.36, 'font-size': size, 'font-weight': 700, fill: '#1a202c',
+      stroke: '#fff', 'stroke-width': size / 7, 'stroke-linejoin': 'round', 'paint-order': 'stroke', // 壁や柱の上でも読める
+    }, text));
   }
   vectorCache[mapId] = { blocks: state.blocks, w: dim.w, g };
   return g;
@@ -1377,10 +1386,18 @@ function changeView(settings) {
 }
 $('#miVector').onclick = () => {
   menu.hidden = true;
-  cur.vector = !cur.vector;
+  cur.vector = !cur.vector; // 開いている間だけ。最初の表示は表示設定で選ぶ
   setView('map');
   renderAll();
-  savePrefs();
+};
+$('#setVector').onchange = async (e) => {
+  const vector = e.target.value === '1';
+  try {
+    await api('PATCH', '/api/me', { vector });
+    state.me.vector = cur.vector = vector;
+    toast(`次からは「${vector ? '図形だけ' : '画像'}」で開きます(どの端末でも)`, true);
+  } catch (err) {}
+  renderAll();
 };
 $('#setOpacity').addEventListener('input', (e) => changeView({ mapOpacity: Number(e.target.value) }));
 $('#setLabel').addEventListener('input', (e) => changeView({ labelSize: Number(e.target.value) }));
@@ -1672,6 +1689,7 @@ async function refresh() {
   }
   online = true;
   lastSync = new Date();
+  cur.vector = !!state.me.vector;
   if (!state.maps.some((m) => m.id === cur.map) && state.maps.length) cur.map = state.maps[0].id;
   if (cur.day > state.days.length) cur.day = 1;
   form.day.replaceChildren(...state.days.map((_, i) => new Option(`${i + 1}日目`, i + 1)));

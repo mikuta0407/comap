@@ -155,6 +155,7 @@ func (s *Server) routes() http.Handler {
 	mux.HandleFunc("PUT /api/blocks/{id}", s.withAdmin(s.apiUpdateBlock))
 	mux.HandleFunc("DELETE /api/blocks/{id}", s.withAdmin(s.apiDeleteBlock))
 
+	mux.HandleFunc("PATCH /api/me", s.withAPIAuth(s.apiUpdateMe))
 	mux.HandleFunc("POST /api/password", s.withAPIAuth(s.apiChangePassword))
 	mux.HandleFunc("POST /api/groups", s.withAPIAuth(s.apiCreateGroup))
 	mux.HandleFunc("GET /api/groups/{id}", s.inGroup(false, s.apiGroup))
