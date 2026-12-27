@@ -2,7 +2,7 @@
 """検出した島に ブロック名/番号範囲 を割り当てて blocks JSON を生成する。
 
 使い方:
-  python assign_blocks.py <calibration.py> <map_id> <islands.json> <out.json> [--debug <map.png> <debug_out.png>]
+  python assign_blocks.py <calibration.py> <map_id> <map.png> <islands.json> <out.json> [--debug <map.png> <debug_out.png>]
 
 割り当てルール:
 - レター列(ゾーン内の2列島): 列ごとに上から島を並べ、総段数Rから
@@ -13,6 +13,9 @@
 import json
 import runpy
 import sys
+
+import numpy as np
+from PIL import Image
 
 ORDER_KEYS = {
     '-y': lambda b: -(b['y'] + b['h']),
@@ -28,7 +31,35 @@ def in_rect(b, rect):
     return rect[0] <= cx <= rect[2] and rect[1] <= cy <= rect[3]
 
 
-def assign(config, map_id, islands_path, out_path, debug_png=None, debug_out=None):
+def snap(b, dark, reach=4):
+    """矩形の4辺を、地図に印刷された外枠の線の中心に合わせる。"""
+    x0, y0, x1, y1 = (round(v) for v in (b['x'], b['y'], b['x'] + b['w'], b['y'] + b['h']))
+
+    def edge(at, lo, hi, vertical):
+        m = (hi - lo) // 8  # 角のにじみを避けて、辺の中央だけを見る
+
+        def is_line(q):
+            if not 0 <= q < dark.shape[1 if vertical else 0]:
+                return False
+            return (dark[lo + m:hi - m, q] if vertical else dark[q, lo + m:hi - m]).mean() > 0.5
+
+        for i in sorted(range(-reach, reach + 1), key=abs):  # 近い線から。隣の島の線を拾わない
+            if is_line(at + i):
+                p = q = at + i
+                while is_line(p - 1) and q - p < 6:
+                    p -= 1
+                while is_line(q + 1) and q - p < 6:
+                    q += 1
+                return (p + q + 1) / 2
+        print(f'WARNING: 外枠の線が見つからない: {b}', file=sys.stderr)
+        return at
+
+    l, r = edge(x0, y0, y1, True), edge(x1, y0, y1, True)
+    t, u = edge(y0, x0, x1, False), edge(y1, x0, x1, False)
+    return {**b, 'x': l, 'y': t, 'w': r - l, 'h': u - t}
+
+
+def assign(config, map_id, map_png, islands_path, out_path, debug_png=None, debug_out=None):
     data = json.load(open(islands_path))
     W, H = data['img_w'], data['img_h']
     cw = data['cell_w']
@@ -57,11 +88,12 @@ def assign(config, map_id, islands_path, out_path, debug_png=None, debug_out=Non
         ch_ = b['h'] / max(1, b['rows'])
         return 16 <= cw_ <= 40 and 13 <= ch_ <= 38
 
-    def norm(b, pad=3):
-        return {
-            'x': (b['x'] - pad) / W, 'y': (b['y'] - pad) / H,
-            'w': (b['w'] + 2 * pad) / W, 'h': (b['h'] + 2 * pad) / H,
-        }
+    dark = np.asarray(Image.open(map_png).convert('L')) < 170
+
+    def norm(b):
+        if not b.get('exact'):
+            b = snap(b, dark)
+        return {'x': b['x'] / W, 'y': b['y'] / H, 'w': b['w'] / W, 'h': b['h'] / H}
 
     wall_rects = [p['rect'] for wl in cfg['walls'] for p in wl['parts']]
     blocks = []
@@ -130,7 +162,7 @@ def assign(config, map_id, islands_path, out_path, debug_png=None, debug_out=Non
     print(f'{map_id}: {len(blocks)} blocks (letter cols={n_cols}, wall islands={n_wall})')
 
     if debug_png and debug_out:
-        from PIL import Image, ImageDraw, ImageFont
+        from PIL import ImageDraw, ImageFont
         img = Image.open(debug_png).convert('RGB')
         dr = ImageDraw.Draw(img)
         try:
@@ -153,6 +185,6 @@ if __name__ == '__main__':
         k = args.index('--debug')
         dbg = (args[k + 1], args[k + 2])
         args = args[:k]
-    assign(runpy.run_path(args[0])['CONFIG'], args[1], args[2], args[3],
+    assign(runpy.run_path(args[0])['CONFIG'], args[1], args[2], args[3], args[4],
            debug_png=dbg[0] if dbg else None,
            debug_out=dbg[1] if dbg else None)

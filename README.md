@@ -182,7 +182,7 @@ python3 -m venv venv && venv/bin/pip install numpy scipy pillow
 mkdir -p calib
 for m in e123 e7 s12 w12; do
   venv/bin/python tools/detect_blocks.py data/maps/c109/$m.png calib/$m
-  venv/bin/python tools/assign_blocks.py events/c109/calibration.py $m \
+  venv/bin/python tools/assign_blocks.py events/c109/calibration.py $m data/maps/c109/$m.png \
       calib/${m}_islands.json calib/${m}_blocks.json --debug data/maps/c109/$m.png calib/${m}_assigned.png
 done
 ```

@@ -150,11 +150,13 @@ function cellSize(b, dim, side) {
   if (side !== 'a' && side !== 'b') return { cw, ch };
   return { cw: b.orient === 'v' ? cw : cw / 2, ch: b.orient === 'h' ? ch : ch / 2 };
 }
+// 壁のように番号が1列だけの帯。矩形の幅がそのまま机の幅になる
+function oneColumn(b) { return b.nto - b.nfrom + 1 <= effRows(b); }
 function deskSize(b, dim) {
-  const r = effRows(b);
-  if (b.orient === 'v') return { cw: b.w * dim.w / 2, ch: b.h * dim.h / r };
+  const r = effRows(b), cols = oneColumn(b) ? 1 : 2;
+  if (b.orient === 'v') return { cw: b.w * dim.w / cols, ch: b.h * dim.h / r };
   if (b.orient === 'd') return { cw: b.w * dim.w / r, ch: b.h * dim.h / r };
-  return { cw: b.w * dim.w / r, ch: b.h * dim.h / 2 };
+  return { cw: b.w * dim.w / r, ch: b.h * dim.h / cols };
 }
 // 番号→ブロック内位置: 既定は「開始番号が右下、上へ進み、折り返して左列を下る」。
 // rows指定時は矩形が番号帯の両端(右列=nfrom側, 左列=nto側)だけを持つ島として扱う。
@@ -182,9 +184,10 @@ function placement(c) {
   // 01a, 01b, 02a, 02b… と番号順に続くので、a は若い番号の側、b はその反対側の半分
   const half = c.side === 'a' ? -0.25 : c.side === 'b' ? 0.25 : 0;
   pos += col === 0 ? half : -half;
+  const across = oneColumn(b) ? 0.5 : col === 0 ? 0.75 : 0.25;
   let fx, fy;
   if (b.orient === 'v') {
-    fx = col === 0 ? 0.75 : 0.25;
+    fx = across;
     fy = 1 - (pos + 0.5) / r;
   } else if (b.orient === 'd') {
     // 斜め(左下→右上)の帯。col1は使わない想定
@@ -192,7 +195,7 @@ function placement(c) {
     fy = 1 - (pos + 0.5) / r;
   } else {
     fx = 1 - (pos + 0.5) / r;
-    fy = col === 0 ? 0.75 : 0.25;
+    fy = across;
   }
   if (b.flip) { fx = 1 - fx; fy = 1 - fy; }
   return { map: b.map_id, x: (b.x + fx * b.w) * dim.w, y: (b.y + fy * b.h) * dim.h, ...cellSize(b, dim, c.side) };
