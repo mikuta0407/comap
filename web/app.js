@@ -57,7 +57,10 @@ const API_TIMEOUT = 15000;
 let mutSeq = 0;       // 更新系APIの開始・終了ごとに増える(同期の応答が古くないかの判定用)
 let stateETag = null;
 // 見ているグループ。タブごとに違うグループを開けるよう、毎回サーバーに伝える
-function groupHeader() { return cur.group ? { 'X-Comap-Group': String(cur.group) } : {}; }
+// 'all' は参加している全グループ。追加するときは opts.group で1つに決める
+function groupHeader(id = cur.group) { return id ? { 'X-Comap-Group': String(id) } : {}; }
+function shownGroup(st) { return st.all ? 'all' : st.group ? st.group.id : 0; }
+function groupName(id) { const g = state.groups.find((x) => x.id === id); return g ? g.name : ''; }
 // 失敗時は例外を投げる。e.status は HTTPステータス、通信できなかった場合は 0
 async function api(method, url, body, opts = {}) {
   const mutating = method !== 'GET';
@@ -71,7 +74,7 @@ async function api(method, url, body, opts = {}) {
     try {
       res = await fetch(url, {
         method,
-        headers: { 'Content-Type': 'application/json', ...groupHeader() },
+        headers: { 'Content-Type': 'application/json', ...groupHeader(opts.group) },
         body: body !== undefined ? JSON.stringify(body) : undefined,
         signal: AbortSignal.timeout(API_TIMEOUT),
       });
@@ -278,7 +281,7 @@ async function loadState() {
   const st = await api('GET', '/api/state');
   applyPending(st.circles);
   state = st;
-  cur.group = st.group ? st.group.id : 0;
+  cur.group = shownGroup(st);
   relinkEditing();
 }
 
@@ -410,11 +413,11 @@ async function pullState() {
   if (seq !== mutSeq || drag || pointers.size) return true;
   applyPending(st.circles);
   stateETag = etag;
-  const pick = ({ circles, me, groups, group }) => ({ circles, me, groups, group });
+  const pick = ({ circles, me, groups, group, all }) => ({ circles, me, groups, group, all });
   if (JSON.stringify(pick(st)) !== JSON.stringify(pick(state))) {
     const was = state.group;
     Object.assign(state, pick(st));
-    cur.group = st.group ? st.group.id : 0;
+    cur.group = shownGroup(st);
     if (was && was.id !== cur.group) {
       closePanel();
       toast(`「${was.name}」から外れました`);
@@ -589,7 +592,11 @@ function markerGroup(c, p) {
   const lg = elt('g', { class: 'lbl' + (done ? ' done' : ''), 'data-cid': c.id, 'data-kind': 'label' });
   const line = elt('line', { x1: p.x, y1: p.y, x2: p.x, y2: p.y });
   const bg = elt('rect', { class: 'lblbg', stroke: catOf(c).color, rx: 6 });
-  const label = c.name + (c.category === 'errand' && c.requester ? `(${c.requester})` : '');
+  let label = c.name + (c.category === 'errand' && c.requester ? `(${c.requester})` : '');
+  if (state.all) {
+    const g = [...groupName(c.group_id)];
+    label += `〔${g.length > 8 ? g.slice(0, 7).join('') + '…' : g.join('')}〕`;
+  }
   const txt = elt('text', { x: 0, y: 0 }, label);
   lg.appendChild(line); lg.appendChild(bg); lg.appendChild(txt);
   g.appendChild(lg);
@@ -907,7 +914,10 @@ function openPanel(c) {
   editing = c;
   formBase = c ? structuredClone(c) : null;
   panel.hidden = false;
-  $('#panelTitle').textContent = c ? `${spaceStr(c)} を編集` : '新規サークル' + (state.groups.length > 1 ? `(${state.group.name})` : '');
+  const gname = state.groups.length < 2 ? '' : c ? groupName(c.group_id) : state.group ? state.group.name : '';
+  $('#panelTitle').textContent = (c ? `${spaceStr(c)} を編集` : '新規サークル') + (gname && `(${gname})`);
+  $('#addGroupWrap').hidden = !!c || !state.all;
+  fillTargets($('#addGroup'));
   form.day.value = c ? c.day : cur.day;
   form.area.value = c ? c.area : areaOfCurMap();
   form.block.value = c ? c.block : '';
@@ -930,13 +940,16 @@ function openPanel(c) {
 let cleanForm = ''; // 最後に開いた/保存した時点の入力内容
 function markFormClean() { cleanForm = JSON.stringify(collectForm()); }
 function startAdd() {
-  if (!state.group) { openGroupDlg(); return; }
-  const dirty = !panel.hidden && JSON.stringify(collectForm()) !== cleanForm;
-  if (dirty && !confirm('保存していない入力があります。破棄して新しく追加しますか?')) return;
+  if (!state.group && !state.all) { openGroupDlg(); return; }
+  if (!confirmDiscard('新しく追加')) return;
   cur.sel = null;
   openPanel(null);
   panel.scrollTop = 0;
   renderOverlay();
+}
+function confirmDiscard(what) {
+  const dirty = !panel.hidden && JSON.stringify(collectForm()) !== cleanForm;
+  return !dirty || confirm(`保存していない入力があります。破棄して${what}しますか?`);
 }
 function closePanel() {
   panel.hidden = true;
@@ -1050,7 +1063,7 @@ form.addEventListener('submit', async (e) => {
       for (const it of changes.items) if (it.id && 'purchased' in it) delete pending[`item:${it.id}`];
       savePending();
     } else {
-      saved = await api('POST', '/api/circles', data);
+      saved = await api('POST', '/api/circles', data, { group: writeTarget($('#addGroup')) });
     }
   } catch (err) {
     return; // 入力内容は残し、もう一度保存できるようにする
@@ -1161,7 +1174,7 @@ function renderList() {
       <td class="c-chk"><input type="checkbox" class="cdone" data-cid="${c.id}" ${done ? 'checked' : ''} title="購入完了"></td>
       ${cur.allDays ? `<td class="c-day">${c.day}日目</td>` : ''}
       <td class="sp">${esc(spaceStr(c))}</td>
-      <td class="c-name"><span class="catdot" style="background:${catOf(c).color}"></span>${esc(c.name)}${c.requester ? ` <span class="req-badge">${esc(c.requester)}</span>` : ''}</td>
+      <td class="c-name"><span class="catdot" style="background:${catOf(c).color}"></span>${esc(c.name)}${state.all ? ` <span class="grp-badge">${esc(groupName(c.group_id))}</span>` : ''}${c.requester ? ` <span class="req-badge">${esc(c.requester)}</span>` : ''}</td>
       <td class="c-items">${cellHTML}</td>
       <td class="c-sub" style="text-align:right;white-space:nowrap">${sub ? '¥' + sub.toLocaleString() : ''}</td>
       <td class="c-map">${onMap(c) ? `<button class="jumpbtn" data-cid="${c.id}">地図</button>` : ''}</td>
@@ -1330,8 +1343,9 @@ async function openGroupDlg() {
 async function renderGroupDlg() {
   const g = state.group, me = state.me;
   $('#meName').textContent = me.name;
-  $('#groupSel').replaceChildren(...state.groups.map((x) => new Option(groupLabel(x), x.id, false, g && x.id === g.id)));
-  $('#noGroup').hidden = !!g;
+  fillGroups($('#groupSel'));
+  $('#noGroup').hidden = !!g || state.all;
+  $('#allNote').hidden = !state.all;
   $('#groupDetail').hidden = !g;
   $('#adminBox').hidden = !me.admin;
   if (g) {
@@ -1362,20 +1376,54 @@ async function renderGroupDlg() {
       ['再設定リンク', async () => showLink((await api('POST', `/api/users/${u.id}/reset`)).token, `「${u.name}」のパスワードを再設定するリンクです。`)])));
   }
 }
+// 全グループ表示のときの追加先。前に選んだものを保ち、最初は自分のグループにする
+function fillTargets(sel) {
+  const was = Number(sel.value);
+  sel.replaceChildren(...state.groups.map((g) => new Option(groupLabel(g), g.id)));
+  if (state.groups.some((g) => g.id === was)) sel.value = was;
+}
+function writeTarget(sel) { return state.all ? Number(sel.value) : cur.group; }
+function fillGroups(sel) {
+  const key = JSON.stringify(state.groups);
+  if (sel.dataset.key !== key) { // 選んでいる最中に作り直すと閉じてしまう
+    sel.dataset.key = key;
+    sel.replaceChildren(...state.groups.map((g) => new Option(groupLabel(g), g.id)));
+    if (state.groups.length > 1) sel.append(new Option('すべてのグループ', 'all'));
+  }
+  sel.value = cur.group || '';
+}
 async function switchGroup(id) {
+  const was = cur.group;
   mutSeq++; // 取得中の同期結果(前のグループ)を捨てる
   stateETag = null;
   cur.group = id;
   closePanel();
   stopPlacing();
-  await refresh();
+  try {
+    await loadState();
+  } catch (e) {
+    cur.group = was; // 画面は前のグループのままなので、追加先もそろえる
+    throw e;
+  }
+  renderAll();
   savePrefs();
 }
 $('#miGroup').onclick = openGroupDlg;
 $('#groupClose').onclick = () => groupDlg.close();
+async function pickGroup(e) {
+  const sel = e.target;
+  sel.disabled = true;
+  try {
+    if (confirmDiscard('グループを切り替え')) await switchGroup(sel.value === 'all' ? 'all' : Number(sel.value));
+  } catch (err) {}
+  sel.disabled = false;
+  fillGroups(sel); // 失敗や取りやめのときは元の表示に戻す
+}
+$('#groupQuick').onchange = pickGroup;
 $('#groupSel').onchange = async (e) => {
   $('#linkBox').hidden = true;
-  try { await switchGroup(Number(e.target.value)); await renderGroupDlg(); } catch (err) {}
+  await pickGroup(e);
+  try { await renderGroupDlg(); } catch (err) {}
 };
 $('#inviteBtn').onclick = async () => {
   try {
@@ -1428,12 +1476,12 @@ $('#pwForm').addEventListener('submit', async (e) => {
 
 /* ================= インポート ================= */
 const importDlg = $('#importDlg');
-$('#miImport').onclick = () => { menu.hidden = true; $('#importResult').textContent = ''; importDlg.showModal(); };
+$('#miImport').onclick = () => { menu.hidden = true; $('#importResult').textContent = ''; $('#importGroupWrap').hidden = !state.all; fillTargets($('#importGroup')); importDlg.showModal(); };
 $('#importCancel').onclick = () => importDlg.close();
 $('#importRun').onclick = async () => {
   const text = $('#importText').value;
   if (!text.trim()) return;
-  const res = await api('POST', '/api/import', { text });
+  const res = await api('POST', '/api/import', { text }, { group: writeTarget($('#importGroup')) });
   let msg = `${res.added}件 取り込みました`;
   if (res.skipped) msg += `\n${res.skipped}件 登録済みのため飛ばしました`;
   if (res.errors && res.errors.length) msg += '\n' + res.errors.join('\n');
@@ -1495,7 +1543,9 @@ $('#miExport').onclick = async () => {
 /* ================= 全体描画 ================= */
 function renderAll() {
   // 保存済みの設定と入力欄の見た目を合わせる
-  $('#groupName').textContent = state.group ? groupLabel(state.group) : '(なし)';
+  $('#groupName').textContent = state.all ? 'すべて' : state.group ? groupLabel(state.group) : '(なし)';
+  fillGroups($('#groupQuick'));
+  $('#groupQuick').hidden = state.groups.length < 2;
   $('#miCalib').hidden = !state.me.admin; // ブロック枠は全グループ共通
   $('#hideDone').checked = cur.hideDone;
   $('#allDays').checked = cur.allDays;
@@ -1535,6 +1585,6 @@ async function refresh() {
   renderAll();
   loadAllMaps();
   startSync();
-  if (!state.group) openGroupDlg();
+  if (!state.group && !state.all) openGroupDlg();
   sync(); // 前回送れなかった購入チェックがあれば送る
 })();

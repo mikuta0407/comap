@@ -16,6 +16,8 @@ body{margin:0;font-family:system-ui,-apple-system,"Hiragino Sans","Noto Sans JP"
 .days button,.views button{background:#2d3748;border:none;color:#cbd5e0;padding:.3rem .6rem;border-radius:7px;cursor:pointer;font-size:.85rem;white-space:nowrap}
 .days button.on,.views button.on{background:var(--accent);color:#1a202c;font-weight:700}
 .days button small{display:block;font-size:.62rem;opacity:.8}
+#groupQuick{margin-left:auto;min-width:0;max-width:14rem;background:#2d3748;border:none;color:#e2e8f0;padding:.35rem .5rem;border-radius:7px;font-size:.85rem;cursor:pointer;text-overflow:ellipsis}
+#groupQuick:not([hidden])+.menu-wrap{margin-left:0}
 .menu-wrap{margin-left:auto;position:relative}
 #menuBtn{background:#2d3748;border:none;color:#cbd5e0;padding:.3rem .6rem;border-radius:7px;cursor:pointer;font-size:1rem}
 #menu{position:absolute;right:0;top:110%;background:#2d3748;border-radius:9px;display:flex;flex-direction:column;min-width:180px;z-index:50;overflow:hidden;box-shadow:0 8px 24px rgba(0,0,0,.35)}
@@ -97,6 +99,7 @@ td.sp{font-family:ui-monospace,monospace;white-space:nowrap}
 .item-line .iname{min-width:5em}
 .item-line .price{color:var(--sub);font-size:.8rem;white-space:nowrap}
 .item-line.bought span.iname{text-decoration:line-through;color:var(--sub)}
+.grp-badge{background:#e2e8f0;color:#2d3748;border-radius:4px;font-size:.72rem;font-weight:400;padding:0 .3rem;overflow-wrap:anywhere}
 .req-badge{background:#e9d8fd;color:#553c9a;border-radius:4px;font-size:.72rem;padding:0 .3rem;white-space:nowrap}
 .note-txt{color:var(--sub);white-space:pre-wrap}
 #totals{position:sticky;bottom:0;background:var(--dark);color:#fff;margin-top:.6rem;padding:.5rem .8rem;border-radius:9px;display:flex;gap:1.2rem;font-size:.9rem;flex-wrap:wrap}
@@ -175,6 +178,7 @@ dialog code{background:#edf2f7;padding:0 .3em;border-radius:4px}
   #topbar{gap:.4rem;padding:.3rem .5rem}
   .brand{font-size:.95rem}
   .days button,.views button{padding:.25rem .45rem;font-size:.78rem}
+  #groupQuick{flex:1 1 0;max-width:12rem;font-size:.8rem}
   #panel{top:auto;height:82vh;width:100vw;border-radius:16px 16px 0 0;box-shadow:0 -6px 24px rgba(0,0,0,.25)}
   table.ls{font-size:.8rem}
   .reqcol{display:none}

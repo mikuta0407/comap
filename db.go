@@ -26,6 +26,7 @@ type Item struct {
 
 type Circle struct {
 	ID           int64    `json:"id"`
+	GroupID      int64    `json:"group_id"` // 読み取り専用。後から別のグループには移せない
 	Day          int      `json:"day"`
 	Area         string   `json:"area"`
 	Block        string   `json:"block"`
@@ -137,9 +138,14 @@ func openDB(path string, ev *Event) (*DB, error) {
 	return &DB{db, ev}, nil
 }
 
-func (db *DB) listCircles(gid int64) ([]Circle, error) {
-	rows, err := db.Query(`SELECT id,day,area,block,num,side,name,category,requester,memo_mode,note,
-		map_id,pos_x,pos_y,label_dx,label_dy,done_override FROM circles WHERE event_id=? AND group_id=? ORDER BY day,area,block,num,id`, db.ev.ID, gid)
+func (db *DB) listCircles(gids ...int64) ([]Circle, error) {
+	ids, err := json.Marshal(gids)
+	if err != nil {
+		return nil, err
+	}
+	rows, err := db.Query(`SELECT id,group_id,day,area,block,num,side,name,category,requester,memo_mode,note,
+		map_id,pos_x,pos_y,label_dx,label_dy,done_override FROM circles WHERE event_id=? AND group_id IN (SELECT value FROM json_each(?))
+		ORDER BY day,area,block,num,id`, db.ev.ID, string(ids))
 	if err != nil {
 		return nil, err
 	}
@@ -148,7 +154,7 @@ func (db *DB) listCircles(gid int64) ([]Circle, error) {
 	byID := map[int64]*Circle{}
 	for rows.Next() {
 		var c Circle
-		if err := rows.Scan(&c.ID, &c.Day, &c.Area, &c.Block, &c.Num, &c.Side, &c.Name, &c.Category,
+		if err := rows.Scan(&c.ID, &c.GroupID, &c.Day, &c.Area, &c.Block, &c.Num, &c.Side, &c.Name, &c.Category,
 			&c.Requester, &c.MemoMode, &c.Note, &c.MapID, &c.PosX, &c.PosY, &c.LabelDX, &c.LabelDY,
 			&c.DoneOverride); err != nil {
 			return nil, err
@@ -189,9 +195,9 @@ const canUse = `group_id IN (SELECT group_id FROM members WHERE user_id=?)`
 // getCircle は uid の人が見られるサークルだけを返す。見られないものは errNotFound になる。
 func getCircle(tx *sql.Tx, uid, id int64) (*Circle, error) {
 	c := Circle{Items: []Item{}}
-	err := tx.QueryRow(`SELECT id,day,area,block,num,side,name,category,requester,memo_mode,note,
+	err := tx.QueryRow(`SELECT id,group_id,day,area,block,num,side,name,category,requester,memo_mode,note,
 		map_id,pos_x,pos_y,label_dx,label_dy,done_override FROM circles WHERE id=? AND `+canUse, id, uid).Scan(
-		&c.ID, &c.Day, &c.Area, &c.Block, &c.Num, &c.Side, &c.Name, &c.Category,
+		&c.ID, &c.GroupID, &c.Day, &c.Area, &c.Block, &c.Num, &c.Side, &c.Name, &c.Category,
 		&c.Requester, &c.MemoMode, &c.Note, &c.MapID, &c.PosX, &c.PosY, &c.LabelDX, &c.LabelDY,
 		&c.DoneOverride)
 	if errors.Is(err, sql.ErrNoRows) {
@@ -242,6 +248,7 @@ func (db *DB) createCircle(gid int64, c *Circle) error {
 	if c.ID, err = res.LastInsertId(); err != nil {
 		return err
 	}
+	c.GroupID = gid
 	for i := range c.Items {
 		c.Items[i].Ord = i
 		if err := insertItem(tx, c.ID, &c.Items[i]); err != nil {

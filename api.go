@@ -31,13 +31,21 @@ func (s *Server) apiState(w http.ResponseWriter, r *http.Request) {
 		apiError(w, 500, err)
 		return
 	}
-	group := s.currentGroup(r, groups, false)
-	circles := []Circle{}
-	if group != nil {
-		if circles, err = s.db.listCircles(group.ID); err != nil {
-			apiError(w, 500, err)
-			return
+	// "all" なら参加している全グループをまとめて返す(1つだけなら、そのグループを開く)
+	all := r.Header.Get("X-Comap-Group") == "all" && len(groups) > 1
+	var group *Group
+	var gids []int64
+	if all {
+		for _, g := range groups {
+			gids = append(gids, g.ID)
 		}
+	} else if group = s.currentGroup(r, groups, false); group != nil {
+		gids = []int64{group.ID}
+	}
+	circles, err := s.db.listCircles(gids...)
+	if err != nil {
+		apiError(w, 500, err)
+		return
 	}
 	areas := []string{}
 	for _, a := range s.ev.Areas {
@@ -51,7 +59,8 @@ func (s *Server) apiState(w http.ResponseWriter, r *http.Request) {
 		"circles": circles,
 		"me":      u,
 		"groups":  groups,
-		"group":   group, // 参加しているグループが無ければ null
+		"group":   group, // 参加しているグループが無いときと、全グループ表示のときは null
+		"all":     all,
 	}
 	if r.URL.Query().Get("lite") == "" {
 		if state["blocks"], err = s.db.listBlocks(); err != nil {

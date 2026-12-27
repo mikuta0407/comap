@@ -91,6 +91,42 @@ func TestOtherGroupsAreInvisible(t *testing.T) {
 		a.want(a.as(bob, 1, m[0], m[1], `{}`), 403, "管理者でない人の "+m[1])
 	}
 
+	// 全グループ表示には、参加しているグループのものだけが入る。追加先は1つに決めないと拒否する
+	stateAll := func(token string) map[string]any {
+		r := httptest.NewRequest("GET", "/api/state", nil)
+		r.AddCookie(&http.Cookie{Name: sessionCookie, Value: token})
+		r.Header.Set("X-Comap-Group", "all")
+		w := httptest.NewRecorder()
+		a.h.ServeHTTP(w, r)
+		return a.want(w, 200, "全グループ")
+	}
+	made := a.want(a.as(bob, gid, "POST", "/api/circles", `{"name":"別","group_id":1}`), 200, "追加")
+	if int64(made["group_id"].(float64)) != gid {
+		t.Errorf("本文の group_id が使われた: %v", made)
+	}
+	a.want(a.as(bob, gid, "PATCH", fmt.Sprintf("/api/circles/%v", made["id"]), `{"group_id":1}`), 200, "更新")
+	groupsSeen := func(st map[string]any) (out []int64) {
+		for _, c := range st["circles"].([]any) {
+			out = append(out, int64(c.(map[string]any)["group_id"].(float64)))
+		}
+		return out
+	}
+	if st := stateAll(bob); st["all"] != true || st["group"] != nil || fmt.Sprint(groupsSeen(st)) != fmt.Sprint([]int64{gid, 1}) {
+		t.Errorf("bob の全グループ: %v %v", st["all"], groupsSeen(st))
+	}
+	if got := groupsSeen(stateAll(carol)); len(got) != 1 || got[0] != gid {
+		t.Errorf("carol に他グループが見える: %v", got)
+	}
+	if st := stateAll("tok"); st["all"] != false || st["group"] == nil {
+		t.Errorf("1グループだけの人: %v", st["all"])
+	}
+	r := httptest.NewRequest("POST", "/api/circles", strings.NewReader(`{"name":"x"}`))
+	r.AddCookie(&http.Cookie{Name: sessionCookie, Value: bob})
+	r.Header.Set("X-Comap-Group", "all")
+	w := httptest.NewRecorder()
+	a.h.ServeHTTP(w, r)
+	a.want(w, 403, "追加先を決めずに追加")
+
 	// 外された人は、すぐに見られなくなる
 	a.want(a.as("tok", 1, "DELETE", "/api/groups/1/members/2", ""), 200, "外す")
 	a.want(a.as(bob, 1, "PATCH", iurl, `{"purchased":false}`), 404, "外された後")
