@@ -561,9 +561,9 @@ function renderMapTabs() {
 
 function applyViewSettings() {
   svg.style.setProperty('--label-size', cur.labelSize + 'px');
-  if (imageEl) imageEl.setAttribute('opacity', cur.vector ? 0 : cur.mapOpacity / 100);
+  if (imageEl) imageEl.setAttribute('opacity', showVector() ? 0 : cur.mapOpacity / 100);
   $('#miVector').classList.toggle('on', !!cur.vector);
-  $('#setVector').value = state.me.vector ? '1' : '';
+  $('#setRaster').value = state.me.raster ? '1' : '';
   $('#setOpacity').value = cur.mapOpacity;
   $('#setOpacityVal').textContent = cur.mapOpacity + '%';
   $('#setLabel').value = cur.labelSize;
@@ -588,7 +588,7 @@ function renderMap() {
   imageEl = elt('image', { href: dim.src, x: 0, y: 0, width: dim.w, height: dim.h });
   svg.appendChild(elt('rect', { x: 0, y: 0, width: dim.w, height: dim.h, fill: '#fff' })); // 薄くしたとき白に近づける
   svg.appendChild(imageEl);
-  if (cur.vector) svg.appendChild(vectorMap(cur.map, dim));
+  if (showVector()) svg.appendChild(vectorMap(cur.map, dim));
   applyViewSettings();
   overlayG = elt('g', { id: 'overlayG' });
   calibG = elt('g', { id: 'calibG' });
@@ -689,6 +689,10 @@ function stopPlacing() {
 /* ---- 図形だけの地図 ----
  * マーカーと同じ placement() で机を描く。画像と見比べれば、位置のズレも確かめられる。 */
 let vectorCache = {};
+// 枠の無い地図では真っ白になり、ブロック調整では下絵が要るので、画像を出す
+function showVector() {
+  return cur.vector && !cur.calib && state.blocks.some((b) => b.map_id === cur.map);
+}
 function vectorMap(mapId, dim) {
   const hit = vectorCache[mapId];
   if (hit && hit.blocks === state.blocks && hit.w === dim.w) return hit.g;
@@ -1390,12 +1394,13 @@ $('#miVector').onclick = () => {
   setView('map');
   renderAll();
 };
-$('#setVector').onchange = async (e) => {
-  const vector = e.target.value === '1';
+$('#setRaster').onchange = async (e) => {
+  const raster = e.target.value === '1';
   try {
-    await api('PATCH', '/api/me', { vector });
-    state.me.vector = cur.vector = vector;
-    toast(`次からは「${vector ? '図形だけ' : '画像'}」で開きます(どの端末でも)`, true);
+    await api('PATCH', '/api/me', { raster });
+    state.me.raster = raster;
+    cur.vector = !raster;
+    toast(`次からは「${raster ? '画像' : '図形だけ'}」で開きます(どの端末でも)`, true);
   } catch (err) {}
   renderAll();
 };
@@ -1623,7 +1628,7 @@ $('#miExport').onclick = async () => {
   const ctx = canvas.getContext('2d');
   ctx.fillStyle = '#fff';
   ctx.fillRect(0, 0, dim.w, dim.h);
-  if (!cur.vector) {
+  if (!showVector()) {
     ctx.globalAlpha = cur.mapOpacity / 100;
     ctx.drawImage(dim.img, 0, 0);
     ctx.globalAlpha = 1;
@@ -1631,7 +1636,7 @@ $('#miExport').onclick = async () => {
   const clone = overlayG.cloneNode(true);
   clone.querySelectorAll('.sel').forEach((el) => el.classList.remove('sel'));
   const svgStr = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${dim.w} ${dim.h}" width="${dim.w}" height="${dim.h}">` +
-    `<style>${exportCSS()}</style>` + (cur.vector ? new XMLSerializer().serializeToString(vectorMap(cur.map, dim)) : '') + new XMLSerializer().serializeToString(clone) + '</svg>';
+    `<style>${exportCSS()}</style>` + (showVector() ? new XMLSerializer().serializeToString(vectorMap(cur.map, dim)) : '') + new XMLSerializer().serializeToString(clone) + '</svg>';
   const url = URL.createObjectURL(new Blob([svgStr], { type: 'image/svg+xml' }));
   await new Promise((res, rej) => {
     const i = new Image();
@@ -1689,7 +1694,7 @@ async function refresh() {
   }
   online = true;
   lastSync = new Date();
-  cur.vector = !!state.me.vector;
+  cur.vector = !state.me.raster;
   if (!state.maps.some((m) => m.id === cur.map) && state.maps.length) cur.map = state.maps[0].id;
   if (cur.day > state.days.length) cur.day = 1;
   form.day.replaceChildren(...state.days.map((_, i) => new Option(`${i + 1}日目`, i + 1)));

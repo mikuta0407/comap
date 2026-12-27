@@ -27,8 +27,8 @@ type User struct {
 	ID    int64  `json:"id"`
 	Name  string `json:"name"`
 	Admin bool   `json:"admin"`
-	// 開いたときの地図を、画像ではなく図形だけにする(本人の情報にだけ入る)
-	Vector bool `json:"vector,omitempty"`
+	// 開いたときの地図を、標準の図形ではなく画像にする(本人の情報にだけ入る)
+	Raster bool `json:"raster,omitempty"`
 }
 
 type Group struct {

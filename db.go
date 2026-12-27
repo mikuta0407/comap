@@ -123,7 +123,7 @@ func openDB(path string, ev *Event) (*DB, error) {
 		{"blocks", "event_id", "TEXT NOT NULL DEFAULT 'c109'"},
 		{"circles", "group_id", "INTEGER REFERENCES user_groups(id) ON DELETE CASCADE"},
 		{"user_groups", "personal_of", "INTEGER REFERENCES users(id) ON DELETE SET NULL"},
-		{"users", "vector", "INTEGER NOT NULL DEFAULT 0"},
+		{"users", "raster", "INTEGER NOT NULL DEFAULT 0"},
 		{"sessions", "user_id", "INTEGER REFERENCES users(id) ON DELETE CASCADE"},
 	} {
 		var n int
@@ -449,8 +449,8 @@ func (db *DB) createSession(token string, uid int64) error {
 
 func (db *DB) sessionUser(token string) *User {
 	var u User
-	err := db.QueryRow(`SELECT u.id,u.name,u.admin,u.vector FROM sessions s JOIN users u ON u.id=s.user_id
-		WHERE s.token=? AND julianday(s.created_at) > julianday('now', ?)`, token, sessionAge).Scan(&u.ID, &u.Name, &u.Admin, &u.Vector)
+	err := db.QueryRow(`SELECT u.id,u.name,u.admin,u.raster FROM sessions s JOIN users u ON u.id=s.user_id
+		WHERE s.token=? AND julianday(s.created_at) > julianday('now', ?)`, token, sessionAge).Scan(&u.ID, &u.Name, &u.Admin, &u.Raster)
 	if err != nil {
 		return nil
 	}

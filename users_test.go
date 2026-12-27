@@ -271,20 +271,20 @@ func TestUpgradeFromSharedPassword(t *testing.T) {
 	}
 }
 
-func TestVectorSetting(t *testing.T) {
+func TestRasterSetting(t *testing.T) {
 	a := newTestApp(t)
 	bob := a.register("bob")
-	vector := func(token string) any {
-		return a.want(a.as(token, 0, "GET", "/api/state", ""), 200, "state")["me"].(map[string]any)["vector"]
+	raster := func(token string) any {
+		return a.want(a.as(token, 0, "GET", "/api/state", ""), 200, "state")["me"].(map[string]any)["raster"]
 	}
-	a.want(a.as(bob, 0, "PATCH", "/api/me", `{"vector":true}`), 200, "設定")
+	a.want(a.as(bob, 0, "PATCH", "/api/me", `{"raster":true}`), 200, "設定")
 	a.want(a.as(bob, 0, "PATCH", "/api/me", `{}`), 200, "項目なしでは変わらない")
-	if vector(bob) != true || vector("tok") != nil {
-		t.Errorf("bob %v, admin %v", vector(bob), vector("tok"))
+	if raster(bob) != true || raster("tok") != nil {
+		t.Errorf("bob %v, admin %v", raster(bob), raster("tok"))
 	}
-	a.want(a.as(bob, 0, "PATCH", "/api/me", `{"vector":false}`), 200, "戻す")
-	if vector(bob) != nil {
+	a.want(a.as(bob, 0, "PATCH", "/api/me", `{"raster":false}`), 200, "戻す")
+	if raster(bob) != nil {
 		t.Error("戻らない")
 	}
-	a.want(a.as("", 0, "PATCH", "/api/me", `{"vector":true}`), 401, "未ログイン")
+	a.want(a.as("", 0, "PATCH", "/api/me", `{"raster":true}`), 401, "未ログイン")
 }
