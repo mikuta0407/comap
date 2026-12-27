@@ -251,3 +251,20 @@ func TestImportOnlineCategory(t *testing.T) {
 		}
 	}
 }
+
+func TestCombinedSpace(t *testing.T) {
+	a := newTestApp(t)
+	body, _ := json.Marshal(map[string]string{"text": "1\t東ア01ab\tA\n1\t東ア０２ＡＢ\tB\n1\t東ア03b\tC\n1\t東ア04\tD\n1\t東ア05ba\tE\n1\t東ア06abc\tF"})
+	a.do("POST", "/api/import", string(body))
+	a.do("POST", "/api/circles", `{"name":"G","area":"東","block":"ア","num":7,"side":"AB"}`)
+	a.do("POST", "/api/circles", `{"name":"H","area":"東","block":"ア","num":8,"side":"zz"}`)
+	cs, _ := a.s.db.listCircles(1)
+	got := map[string]string{}
+	for _, c := range cs {
+		got[c.Name] = fmt.Sprintf("%s%d%s", c.Block, c.Num, c.Side)
+	}
+	want := map[string]string{"A": "ア1ab", "B": "ア2ab", "C": "ア3b", "D": "ア4", "G": "ア7ab", "H": "ア8"}
+	if fmt.Sprint(got) != fmt.Sprint(want) {
+		t.Errorf("got %v, want %v", got, want)
+	}
+}

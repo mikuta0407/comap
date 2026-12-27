@@ -129,7 +129,7 @@ func (ev *Event) init() error {
 	for i := range names {
 		names[i] = regexp.QuoteMeta(names[i])
 	}
-	ev.spaceRe = regexp.MustCompile(`^(` + strings.Join(names, "|") + `)\s*([^\d\s\-]{1,3})\s*-?\s*(\d{1,3})\s*([abAB]?)$`)
+	ev.spaceRe = regexp.MustCompile(`^(` + strings.Join(names, "|") + `)\s*([^\d\s\-]{1,3})\s*-?\s*(\d{1,3})\s*((?i:ab|a|b)?)$`)
 	return nil
 }
 

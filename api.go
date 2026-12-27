@@ -105,6 +105,11 @@ func (ev *Event) normalizeCircle(c *Circle) {
 	if c.Day < 1 || c.Day > len(ev.Days) {
 		c.Day = 1
 	}
+	switch c.Side = strings.ToLower(c.Side); c.Side {
+	case "", "a", "b", "ab": // ab は机1本を使う合体サークル
+	default:
+		c.Side = ""
+	}
 	if c.Category == "" {
 		c.Category = "want"
 	}

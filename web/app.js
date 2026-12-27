@@ -144,7 +144,13 @@ function findBlockRect(c) {
   return state.blocks.find((b) =>
     mapArea(b.map_id) === c.area && b.block === c.block && blockHasNum(b, c.num));
 }
-function cellSize(b, dim) {
+// 机1本の大きさ。a / b のサークルは、番号の並ぶ向きに半分にする
+function cellSize(b, dim, side) {
+  const { cw, ch } = deskSize(b, dim);
+  if (side !== 'a' && side !== 'b') return { cw, ch };
+  return { cw: b.orient === 'v' ? cw : cw / 2, ch: b.orient === 'h' ? ch : ch / 2 };
+}
+function deskSize(b, dim) {
   const r = effRows(b);
   if (b.orient === 'v') return { cw: b.w * dim.w / 2, ch: b.h * dim.h / r };
   if (b.orient === 'd') return { cw: b.w * dim.w / r, ch: b.h * dim.h / r };
@@ -162,7 +168,7 @@ function placement(c) {
     const dim = mapImages[c.map_id];
     if (!dim || !dim.ok) return null;
     const b = findBlockRect(c);
-    const cell = b ? cellSize(b, dim) : { cw: 34, ch: 20 };
+    const cell = b ? cellSize(b, dim, c.side) : { cw: 34, ch: 20 };
     return { map: c.map_id, x: c.pos_x * dim.w, y: c.pos_y * dim.h, ...cell };
   }
   const b = findBlockRect(c);
@@ -173,6 +179,9 @@ function placement(c) {
   let col, pos;
   if (c.num < b.nfrom + r) { col = 0; pos = c.num - b.nfrom; }       // 開始側の列(下から数える)
   else { col = 1; pos = b.nto - c.num; }                             // 終端側の列(下から数える)
+  // 01a, 01b, 02a, 02b… と番号順に続くので、a は若い番号の側、b はその反対側の半分
+  const half = c.side === 'a' ? -0.25 : c.side === 'b' ? 0.25 : 0;
+  pos += col === 0 ? half : -half;
   let fx, fy;
   if (b.orient === 'v') {
     fx = col === 0 ? 0.75 : 0.25;
@@ -186,7 +195,7 @@ function placement(c) {
     fy = col === 0 ? 0.75 : 0.25;
   }
   if (b.flip) { fx = 1 - fx; fy = 1 - fy; }
-  return { map: b.map_id, x: (b.x + fx * b.w) * dim.w, y: (b.y + fy * b.h) * dim.h, ...cellSize(b, dim) };
+  return { map: b.map_id, x: (b.x + fx * b.w) * dim.w, y: (b.y + fy * b.h) * dim.h, ...cellSize(b, dim, c.side) };
 }
 
 function circleDone(c) {
@@ -586,7 +595,8 @@ function markerGroup(c, p) {
   });
   g.appendChild(rect);
   if (done) {
-    g.appendChild(elt('text', { x: p.x, y: p.y + 10, 'text-anchor': 'middle', class: 'donemark', fill: '#1b5e20' }, '✓'));
+    const size = Math.min(p.cw, p.ch) < 16 ? 18 : 30; // 机半分のマーカーでは小さくする
+    g.appendChild(elt('text', { x: p.x, y: p.y + size / 3, 'text-anchor': 'middle', class: 'donemark', style: `font-size:${size}px`, fill: '#1b5e20' }, '✓'));
   }
   // ラベル(位置は renderOverlay で決める)
   const lg = elt('g', { class: 'lbl' + (done ? ' done' : ''), 'data-cid': c.id, 'data-kind': 'label' });
