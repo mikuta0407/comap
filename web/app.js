@@ -24,7 +24,7 @@ let cur = {
   cats: new Set(CAT_KEYS), requester: '', hideDone: false, rot: 0,
   calib: false, posEdit: false, sel: null, placing: null, allDays: false, sort: 'space',
 };
-const VIEW_DEFAULTS = { mapOpacity: 55, labelSize: 36 }; // 地図の濃さ(%)、ラベルの文字サイズ
+const VIEW_DEFAULTS = { mapOpacity: 55, vectorOpacity: 100, labelSize: 36 }; // 画像と図形の濃さ(%)、ラベルの文字サイズ
 Object.assign(cur, VIEW_DEFAULTS);
 let vbByMap = {}; // map_id -> viewBox
 let vb = null;
@@ -103,7 +103,7 @@ function savePrefs() {
     localStorage.setItem('comap_prefs', JSON.stringify({
       day: cur.day, map: cur.map, group: cur.group, view: cur.view, cats: [...cur.cats], knownCats: CAT_KEYS,
       requester: cur.requester, hideDone: cur.hideDone, allDays: cur.allDays, sort: cur.sort,
-      rot: cur.rot, mapOpacity: cur.mapOpacity, labelSize: cur.labelSize,
+      rot: cur.rot, mapOpacity: cur.mapOpacity, vectorOpacity: cur.vectorOpacity, labelSize: cur.labelSize,
     }));
   } catch (e) {}
 }
@@ -126,6 +126,7 @@ function loadPrefs() {
     cur.sort = p.sort || 'space';
     if ([1, 2, 3].includes(p.rot)) cur.rot = p.rot;
     if (p.mapOpacity >= 10 && p.mapOpacity <= 100) cur.mapOpacity = p.mapOpacity;
+    if (p.vectorOpacity >= 10 && p.vectorOpacity <= 100) cur.vectorOpacity = p.vectorOpacity;
     if (p.labelSize >= 20 && p.labelSize <= 80) cur.labelSize = p.labelSize;
   } catch (e) {}
 }
@@ -617,13 +618,18 @@ function renderMapTabs() {
   }
 }
 
+function opacityKey() { return showVector() ? 'vectorOpacity' : 'mapOpacity'; }
 function applyViewSettings() {
   svg.style.setProperty('--label-size', cur.labelSize + 'px');
   if (imageEl) imageEl.setAttribute('opacity', showVector() ? 0 : cur.mapOpacity / 100);
   $('#miVector').classList.toggle('on', !!cur.vector);
   $('#setRaster').value = state.me.raster ? '1' : '';
-  $('#setOpacity').value = cur.mapOpacity;
-  $('#setOpacityVal').textContent = cur.mapOpacity + '%';
+  // スライダーは、いま見えている方(図形か画像)に効く
+  const opacity = cur[opacityKey()];
+  if (showVector() && vectorCache[cur.map]) vectorCache[cur.map].g.setAttribute('opacity', opacity / 100);
+  $('#setOpacityName').textContent = showVector() ? '図形の濃さ' : '画像の濃さ';
+  $('#setOpacity').value = opacity;
+  $('#setOpacityVal').textContent = opacity + '%';
   $('#setLabel').value = cur.labelSize;
   $('#setLabelVal').textContent = cur.labelSize;
 }
@@ -1483,7 +1489,7 @@ $('#setRaster').onchange = async (e) => {
   } catch (err) {}
   renderAll();
 };
-$('#setOpacity').addEventListener('input', (e) => changeView({ mapOpacity: Number(e.target.value) }));
+$('#setOpacity').addEventListener('input', (e) => changeView({ [opacityKey()]: Number(e.target.value) }));
 $('#setLabel').addEventListener('input', (e) => changeView({ labelSize: Number(e.target.value) }));
 $('#viewReset').onclick = () => changeView({ ...VIEW_DEFAULTS });
 $('#mapMsg').onclick = () => { if (mapImages[cur.map]) { loadMap(cur.map); renderMap(); } };
