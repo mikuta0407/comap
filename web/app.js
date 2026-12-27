@@ -1740,6 +1740,16 @@ const exportCSS = () => `
   .lbl .lblbg{fill:#ffffffcc;stroke-width:1.5}
   .donemark{font-family:sans-serif;font-size:30px}
 `;
+// PNG に入れる範囲。地図の外に動かしたラベルがあれば、その分だけ広げる
+function exportArea(dim) {
+  const v = viewDim(dim), b = overlayG.getBBox(), pad = 12; // 枠線の太さと余白
+  const right = b.x + b.width, bottom = b.y + b.height;
+  // 自動配置のラベルは地図の端に接することがある。それは、はみ出しに数えない
+  const x = b.x < -1 ? Math.floor(b.x - pad) : 0, y = b.y < -1 ? Math.floor(b.y - pad) : 0;
+  const w = (right > v.w + 1 ? Math.ceil(right + pad) : v.w) - x, h = (bottom > v.h + 1 ? Math.ceil(bottom + pad) : v.h) - y;
+  // iPhone で扱える大きさ(約1,670万画素)を超えると真っ白になるので、超える分は縮める
+  return { x, y, w, h, k: Math.min(1, Math.sqrt(16e6 / (w * h))) };
+}
 $('#miExport').onclick = async () => {
   menu.hidden = true;
   setView('map');
@@ -1747,12 +1757,14 @@ $('#miExport').onclick = async () => {
   const dim = mapImages[cur.map];
   if (!dim || !dim.ok || !overlayG) { alert('地図がありません'); return; }
   const canvas = document.createElement('canvas');
-  const v = viewDim(dim);
-  canvas.width = v.w;
-  canvas.height = v.h;
+  const v = exportArea(dim);
+  canvas.width = Math.floor(v.w * v.k);
+  canvas.height = Math.floor(v.h * v.k);
   const ctx = canvas.getContext('2d');
   ctx.fillStyle = '#fff';
-  ctx.fillRect(0, 0, v.w, v.h);
+  ctx.fillRect(0, 0, canvas.width, canvas.height);
+  ctx.scale(v.k, v.k);
+  ctx.translate(-v.x, -v.y); // 以後は画面と同じ座標で描く
   if (!showVector()) {
     ctx.globalAlpha = cur.mapOpacity / 100;
     const o = toView({ x: 0, y: 0 }, dim);
@@ -1765,12 +1777,12 @@ $('#miExport').onclick = async () => {
   }
   const clone = overlayG.cloneNode(true);
   clone.querySelectorAll('.sel').forEach((el) => el.classList.remove('sel'));
-  const svgStr = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${v.w} ${v.h}" width="${v.w}" height="${v.h}">` +
+  const svgStr = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="${v.x} ${v.y} ${v.w} ${v.h}" width="${v.w}" height="${v.h}">` +
     `<style>${exportCSS()}</style>` + (showVector() ? new XMLSerializer().serializeToString(vectorMap(cur.map, dim)) : '') + new XMLSerializer().serializeToString(clone) + '</svg>';
   const url = URL.createObjectURL(new Blob([svgStr], { type: 'image/svg+xml' }));
   await new Promise((res, rej) => {
     const i = new Image();
-    i.onload = () => { ctx.drawImage(i, 0, 0, v.w, v.h); res(); };
+    i.onload = () => { ctx.drawImage(i, v.x, v.y, v.w, v.h); res(); };
     i.onerror = rej;
     i.src = url;
   });
