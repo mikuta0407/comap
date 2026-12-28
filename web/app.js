@@ -1663,7 +1663,7 @@ async function pickGroup(e) {
   const sel = e.target;
   sel.disabled = true;
   try {
-    if (confirmDiscard('グループを切り替えします')) await switchGroup(sel.value === 'all' ? 'all' : Number(sel.value));
+    if (confirmDiscard('グループを切り替えます')) await switchGroup(sel.value === 'all' ? 'all' : Number(sel.value));
   } catch (err) {}
   sel.disabled = false;
   fillGroups(sel); // 失敗や取りやめのときは元の表示に戻す
