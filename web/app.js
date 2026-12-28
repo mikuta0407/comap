@@ -974,7 +974,8 @@ async function pointerUp(e) {
   const p = toSvg(e.clientX, e.clientY);
 
   if (d.type === 'pan') {
-    if (d.cid && !d.moved) selectCircle(d.cid);
+    if (d.moved) return;
+    if (d.cid) selectCircle(d.cid); else dismissPanel();
   } else if (d.type === 'place' && !d.moved && cur.placing) {
     const id = cur.placing;
     if (await patchCircle(id, { map_id: cur.map, ...mapPos(p, dim) })) stopPlacing();
@@ -1119,7 +1120,7 @@ let cleanForm = ''; // 最後に開いた/保存した時点の入力内容
 function markFormClean() { cleanForm = JSON.stringify(collectForm()); }
 function startAdd() {
   if (!state.group && !state.all) { openGroupDlg(); return; }
-  if (!confirmDiscard('新しく追加')) return;
+  if (!confirmDiscard('新しく追加します')) return;
   cur.sel = null;
   openPanel(null);
   panel.scrollTop = 0;
@@ -1127,7 +1128,7 @@ function startAdd() {
 }
 function confirmDiscard(what) {
   const dirty = !panel.hidden && JSON.stringify(collectForm()) !== cleanForm;
-  return !dirty || confirm(`保存していない入力があります。破棄して${what}しますか?`);
+  return !dirty || confirm(`保存していない入力があります。破棄して${what}か?`);
 }
 function closePanel() {
   panel.hidden = true;
@@ -1135,6 +1136,13 @@ function closePanel() {
   if (cur.sel) { cur.sel = null; renderOverlay(); }
 }
 $('#panelClose').onclick = closePanel;
+// パネルの外の、何も無い所を押したら閉じる(地図の上は pointerUp で、移動や拡大と区別する)
+function dismissPanel() {
+  if (!panel.hidden && confirmDiscard('閉じます')) closePanel();
+}
+$('main').addEventListener('click', (e) => {
+  if (!e.target.closest('#mapsvg,#viewSettings,.circle-row,button,a,input,select,label,.uchip')) dismissPanel();
+});
 
 function setCatPick(val) {
   const box = $('#catPick');
@@ -1655,7 +1663,7 @@ async function pickGroup(e) {
   const sel = e.target;
   sel.disabled = true;
   try {
-    if (confirmDiscard('グループを切り替え')) await switchGroup(sel.value === 'all' ? 'all' : Number(sel.value));
+    if (confirmDiscard('グループを切り替えします')) await switchGroup(sel.value === 'all' ? 'all' : Number(sel.value));
   } catch (err) {}
   sel.disabled = false;
   fillGroups(sel); // 失敗や取りやめのときは元の表示に戻す
