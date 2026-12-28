@@ -13,7 +13,8 @@ const CATS = {
   online: { label: '通販・DLあり', color: '#00897b', fg: '#fff' }, // 会場で買わないので地図には出さない
 };
 function catOf(c) { return CATS[c.category] || CATS.want; }
-function onMap(c) { return c.category !== 'online'; }
+// 会場で買わないもの(通販・DLあり、見送り)は、リストにだけ出す
+function onMap(c) { return c.category !== 'online' && c.category !== 'skip'; }
 const CAT_KEYS = Object.keys(CATS);
 const CAT_ORDER = { must: 0, errand: 1, want: 2, maybe: 3, online: 4, skip: 5 };
 
