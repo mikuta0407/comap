@@ -2,18 +2,20 @@ package main
 
 import (
 	"context"
+	"crypto/sha256"
 	"embed"
 	"encoding/json"
 	"flag"
 	"fmt"
 	"html"
-	"io"
 	"io/fs"
 	"log"
+	"mime"
 	"net/http"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 )
 
 //go:embed web
@@ -137,6 +139,10 @@ func (s *Server) routes() http.Handler {
 	mux.HandleFunc("POST /api/register", s.apiRegister)
 	mux.HandleFunc("POST /api/join", s.withAPIAuth(s.apiJoin))
 	mux.HandleFunc("POST /api/reset", s.apiResetPassword)
+	mux.HandleFunc("GET /sw.js", func(w http.ResponseWriter, r *http.Request) { // サイト全体を受け持つため、/static/ の外に置く
+		w.Header().Set("Cache-Control", "no-cache")
+		http.ServeFileFS(w, r, static, "sw.js")
+	})
 	mux.Handle("GET /static/", http.StripPrefix("/static/", http.FileServerFS(static)))
 
 	mux.Handle("GET /maps/", s.withPageAuth(http.StripPrefix("/maps/",
@@ -184,7 +190,22 @@ func (s *Server) loginPage(w http.ResponseWriter, r *http.Request) {
 	s.page(w, "web/login.html")
 }
 
-// page は {{EVENT}} をイベント名に置き換えてHTMLを返す
+// webVersion は web/ の中身から決まる版。JS や CSS の URL に付け、更新したら必ず読み直させる
+var webVersion = sync.OnceValue(func() string {
+	h := sha256.New()
+	fs.WalkDir(webFS, "web", func(path string, d fs.DirEntry, err error) error {
+		if err == nil && !d.IsDir() {
+			b, _ := webFS.ReadFile(path)
+			fmt.Fprintf(h, "%s %d\n%s", path, len(b), b)
+		}
+		return err
+	})
+	return fmt.Sprintf("%x", h.Sum(nil))[:12]
+})
+
+func init() { mime.AddExtensionType(".webmanifest", "application/manifest+json") }
+
+// page は {{EVENT}} をイベント名に、{{V}} を版に置き換えてHTMLを返す
 func (s *Server) page(w http.ResponseWriter, name string) {
 	data, err := webFS.ReadFile(name)
 	if err != nil {
@@ -192,5 +213,6 @@ func (s *Server) page(w http.ResponseWriter, name string) {
 		return
 	}
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
-	io.WriteString(w, strings.ReplaceAll(string(data), "{{EVENT}}", html.EscapeString(s.ev.Name)))
+	w.Header().Set("Cache-Control", "no-cache")
+	strings.NewReplacer("{{EVENT}}", html.EscapeString(s.ev.Name), "{{V}}", webVersion()).WriteString(w, string(data))
 }

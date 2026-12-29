@@ -79,12 +79,12 @@ async function api(method, url, body, opts = {}) {
         method,
         headers: { 'Content-Type': 'application/json', ...groupHeader(opts.group) },
         body: body !== undefined ? JSON.stringify(body) : undefined,
-        signal: AbortSignal.timeout(API_TIMEOUT),
+        signal: AbortSignal.timeout(opts.timeout || API_TIMEOUT),
       });
     } catch (e) {
       throw fail('通信できませんでした。電波の良い場所でやり直してください', 0);
     }
-    if (res.status === 401) { location.href = '/login'; throw fail('ログインし直してください', 401); }
+    if (res.status === 401) { forgetSnapshot(); location.href = '/login'; throw fail('ログインし直してください', 401); }
     if (!res.ok) {
       const d = await res.json().catch(() => ({}));
       throw fail(d.error || String(res.status), res.status);
@@ -341,12 +341,42 @@ function layoutLabels(labels, dim) {
 }
 
 /* ================= 状態ロード ================= */
-async function loadState() {
-  const st = await api('GET', '/api/state');
+async function loadState(opts) {
+  const st = await api('GET', '/api/state', undefined, opts);
+  needFull = false;
   applyPending(st.circles);
   state = st;
   cur.group = shownGroup(st);
   relinkEditing();
+  saveSnapshot();
+}
+/* ---- 圏外での起動 ----
+ * 最後に受け取った内容を端末に保存し、つながらないときはそれで開く。 */
+const SNAP_KEY = 'comap_snapshot';
+let needFull = false; // 保存した内容で開いた後、ブロック枠なども含めて取り直す必要がある
+function saveSnapshot() {
+  try { localStorage.setItem(SNAP_KEY, JSON.stringify({ at: Date.now(), state })); } catch (e) {}
+}
+function forgetSnapshot() { localStorage.removeItem(SNAP_KEY); }
+function readSnapshot() {
+  try {
+    const snap = JSON.parse(localStorage.getItem(SNAP_KEY));
+    return snap && snap.state.blocks && snap.state.circles ? snap : null;
+  } catch (e) { return null; }
+}
+// 地図の画像を端末に控える(sw.js が圏外のときに使う)
+async function keepMaps() {
+  if (!('caches' in window) || !navigator.serviceWorker) return;
+  try {
+    const c = await caches.open('comap-maps');
+    const urls = state.maps.map((m) => new URL(m.image, location).href);
+    for (const k of await c.keys()) if (!urls.includes(k.url)) await c.delete(k);
+    for (const u of urls) {
+      if (await c.match(u)) continue;
+      const res = await fetch(u);
+      if (res.ok && !res.redirected) await c.put(u, res);
+    }
+  } catch (e) {} // 圏外や容量不足。次に開いたときにやり直す
 }
 
 // 地図は重いので、画面を先に出してから1枚ずつ読む(表示中の地図を優先)
@@ -377,6 +407,7 @@ function loadMap(id) {
 async function loadAllMaps() {
   await loadMap(cur.map);
   for (const m of state.maps) await loadMap(m.id);
+  await keepMaps();
 }
 
 /* ================= 同期 ================= */
@@ -432,7 +463,7 @@ function renderSyncBar() {
   const n = Object.keys(pending).length;
   const msgs = [];
   if (n) msgs.push(`未送信の購入チェック ${n}件(つながり次第、自動で送信します)`);
-  if (!online) msgs.push('サーバーと通信できません' + (lastSync ? `(${lastSync.toLocaleTimeString('ja-JP', { hour: '2-digit', minute: '2-digit' })} 時点の表示)` : ''));
+  if (!online) msgs.push('サーバーと通信できません' + (lastSync ? `(${lastSync.toLocaleString('ja-JP', { ...(lastSync.toDateString() === new Date().toDateString() ? {} : { month: 'numeric', day: 'numeric' }), hour: '2-digit', minute: '2-digit' })} 時点の表示)` : ''));
   $('#syncBar').hidden = !msgs.length;
   $('#syncBar').textContent = msgs.join(' / ');
 }
@@ -457,15 +488,15 @@ async function sync() {
 }
 // 他の人の変更を取り込む。通信できたら true
 async function pullState() {
-  const seq = mutSeq;
+  const seq = mutSeq, full = needFull;
   let st, etag;
   try {
-    const res = await fetch('/api/state?lite=1', {
+    const res = await fetch('/api/state' + (full ? '' : '?lite=1'), {
       cache: 'no-store',
       headers: { ...groupHeader(), ...(stateETag ? { 'If-None-Match': stateETag } : {}) },
       signal: AbortSignal.timeout(API_TIMEOUT),
     });
-    if (res.status === 401) { location.href = '/login'; return false; }
+    if (res.status === 401) { forgetSnapshot(); location.href = '/login'; return false; }
     if (res.status === 304) return true;
     if (!res.ok) return false;
     etag = res.headers.get('ETag');
@@ -477,7 +508,7 @@ async function pullState() {
   if (seq !== mutSeq || drag || pointers.size) return true;
   applyPending(st.circles);
   stateETag = etag;
-  const pick = ({ circles, me, groups, group, all }) => ({ circles, me, groups, group, all });
+  const pick = ({ circles, me, groups, group, all, blocks }) => ({ circles, me, groups, group, all, ...(full ? { blocks } : {}) });
   if (JSON.stringify(pick(st)) !== JSON.stringify(pick(state))) {
     const was = state.group;
     Object.assign(state, pick(st));
@@ -489,6 +520,8 @@ async function pullState() {
     relinkEditing();
     needRender = true;
   }
+  if (full) { Object.assign(state, st); needFull = false; }
+  saveSnapshot();
   return true;
 }
 function startSync() {
@@ -1449,11 +1482,15 @@ $('#menuBtn').onclick = (e) => { e.stopPropagation(); menu.hidden = !menu.hidden
 document.addEventListener('click', (e) => {
   if (!menu.hidden && !menu.contains(e.target) && e.target !== $('#menuBtn')) menu.hidden = true;
 });
+// ホーム画面から開くと、ブラウザの再読み込みボタンが無い
+$('#miReload').onclick = () => { menu.hidden = true; if (confirmDiscard('再読み込みします')) location.reload(); };
 $('#miLogout').onclick = async () => {
   if (Object.keys(pending).length && !confirm('未送信の購入チェックがあります。破棄してログアウトしますか?')) return;
+  await api('POST', '/api/logout'); // 圏外で失敗したら、控えも未送信のチェックも残す
   pending = {};
   savePending();
-  await api('POST', '/api/logout');
+  forgetSnapshot();
+  if ('caches' in window) await Promise.all(['comap-shell', 'comap-maps'].map((k) => caches.delete(k)));
   location.href = '/login';
 };
 $('#miPosEdit').onclick = () => {
@@ -1546,7 +1583,12 @@ function exportCSV() {
   saveFile(new Blob([listCSV(cs)], { type: 'text/csv;charset=utf-8' }), `comap_${state.event.id}_${cur.allDays ? 'all' : 'day' + cur.day}.csv`);
   toast(`${range}の${cs.length}サークルを CSV に書き出しました`, true);
 }
-function saveFile(blob, name) {
+async function saveFile(blob, name) {
+  // iPhone のホーム画面から開いたときは、ダウンロードの代わりに共有メニューから保存する
+  const files = [new File([blob], name, { type: blob.type })];
+  if (navigator.standalone && navigator.canShare && navigator.canShare({ files })) {
+    try { await navigator.share({ files }); return; } catch (e) { if (e.name === 'AbortError') return; }
+  }
   const a = document.createElement('a');
   a.href = URL.createObjectURL(blob);
   a.download = name;
@@ -1829,16 +1871,25 @@ async function refresh() {
 
 (async function init() {
   loadPrefs();
+  const snap = readSnapshot();
+  online = true;
   for (;;) {
-    try { await loadState(); break; } catch (e) {
+    try { await loadState(snap ? { quiet: true, timeout: 2500 } : {}); break; } catch (e) {
       if (e.status === 401) return;
       online = false;
+      if (snap) {
+        state = snap.state;
+        applyPending(state.circles);
+        cur.group = shownGroup(state);
+        needFull = true;
+        break;
+      }
       renderSyncBar();
       await new Promise((r) => setTimeout(r, 5000));
     }
   }
-  online = true;
-  lastSync = new Date();
+  if (needFull) lastSync = new Date(snap.at);
+  else { online = true; lastSync = new Date(); }
   cur.vector = !state.me.raster;
   if (!state.maps.some((m) => m.id === cur.map) && state.maps.length) cur.map = state.maps[0].id;
   if (cur.day > state.days.length) cur.day = 1;
@@ -1851,4 +1902,5 @@ async function refresh() {
   startSync();
   if (!state.group && !state.all) openGroupDlg();
   sync(); // 前回送れなかった購入チェックがあれば送る
+  if (navigator.serviceWorker) navigator.serviceWorker.register('/sw.js').catch(() => {});
 })();
