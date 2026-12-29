@@ -180,31 +180,11 @@ docker compose exec comap comap -data /data -export-blocks > blocks.json
 
 `events/<ID>/` に両方を置いてビルドすれば、C109 と同じように同梱できる。
 
-### C109 の座標の作り方
+### 地図の画像から座標を作る
 
-`events/c109/blocks.json` は、画像処理で作り、印字された番号と目視で照合したもの。
-`calibration.py`(200dpi のピクセル座標)に、ブロックの並びと手直しが書いてある。
-
-```sh
-python3 -m venv venv && venv/bin/pip install numpy scipy pillow
-mkdir -p calib
-for m in e123 e7 s12 w12; do
-  venv/bin/python tools/detect_blocks.py data/maps/c109/$m.png calib/$m
-  venv/bin/python tools/assign_blocks.py events/c109/calibration.py $m data/maps/c109/$m.png \
-      calib/${m}_islands.json calib/${m}_blocks.json --debug data/maps/c109/$m.png calib/${m}_assigned.png
-done
-```
-
-できた `_assigned.png` で、番号が合っているか必ず目で確かめる。
-
-図形だけの表示に描く柱・壁・ホール名は `scenery.json`(省略可)にある。位置は地図の幅と高さに対する割合。
-
-```sh
-venv/bin/python tools/detect_scenery.py events/c109/calibration.py events/c109/blocks.json \
-    data/maps/c109 events/c109/scenery.json
-```
-
-既知の欠番は、東ア89〜92、西あ16〜21、西あ・西め62〜65。
+C109 の座標(`blocks.json`)と、図形だけの表示に描く柱・壁・ホール名(`scenery.json`、省略可)は、
+画像処理で作り、印字された番号と目視で照合したもの。
+手順、データの決まり、はまりやすい点は [docs/mapping.md](docs/mapping.md) にある。
 
 ## ライセンス
 
