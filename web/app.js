@@ -1150,8 +1150,27 @@ svg.addEventListener('pointercancel', (e) => { pointers.delete(e.pointerId); pin
 svg.addEventListener('wheel', (e) => {
   e.preventDefault();
   if (!vb) return;
-  zoomAt(e.clientX, e.clientY, e.deltaY > 0 ? 1.18 : 1 / 1.18);
+  // 動かした量に比例させる。トラックパッドは1回の操作で、小さな値を何十回も送ってくる
+  const px = e.deltaY * (e.deltaMode === 1 ? 33 : e.deltaMode === 2 ? 100 : 1);
+  const k = px * (e.ctrlKey ? 0.01 : 0.0017); // ctrlKey はピンチ(値がとても小さい)
+  zoomAt(e.clientX, e.clientY, Math.exp(Math.max(-0.17, Math.min(0.17, k)))); // マウスのホイール1段で約1.18倍
 }, { passive: false });
+// Mac の Safari は、ピンチを wheel ではなく専用のイベントで送る。スマホの指は pointer の方で扱う
+let gestureScale = 1;
+svg.addEventListener('gesturestart', (e) => { e.preventDefault(); gestureScale = 1; });
+svg.addEventListener('gesturechange', (e) => {
+  e.preventDefault();
+  if (!vb || pointers.size || !(e.scale > 0)) return;
+  zoomAt(e.clientX, e.clientY, gestureScale / e.scale);
+  gestureScale = e.scale;
+});
+function zoomStep(factor) {
+  if (!vb || drag || pointers.size) return;
+  const r = svg.getBoundingClientRect();
+  zoomAt(r.left + r.width / 2, r.top + r.height / 2, factor);
+}
+$('#zoomIn').onclick = () => zoomStep(1 / 1.4);
+$('#zoomOut').onclick = () => zoomStep(1.4);
 
 document.addEventListener('keydown', (e) => {
   if (e.key === 'Escape') { stopPlacing(); closePanel(); }
