@@ -23,9 +23,10 @@ var webFS embed.FS
 
 type Server struct {
 	db       *DB
-	ev       *Event
+	ev       *Event // 今の回
 	dataDir  string
-	imageDir string // このイベントの画像
+	imageDir string // サークルの画像。この下をイベントで分ける
+	past     pastEvents
 	logins   loginLimiter
 }
 
@@ -91,12 +92,11 @@ func main() {
 	if err := db.moveImages(*imageDir); err != nil {
 		log.Fatal(err)
 	}
-	eventImages := filepath.Join(*imageDir, ev.ID)
-	if err := os.MkdirAll(eventImages, 0o755); err != nil {
+	if err := os.MkdirAll(filepath.Join(*imageDir, ev.ID), 0o755); err != nil {
 		log.Fatal(err)
 	}
 
-	s := &Server{db: db, ev: ev, dataDir: *dataDir, imageDir: eventImages}
+	s := &Server{db: db, ev: ev, dataDir: *dataDir, imageDir: *imageDir}
 	log.Printf("comap listening on %s (event: %s, data: %s)", *addr, ev.Name, *dataDir)
 	log.Fatal(http.ListenAndServe(*addr, s.routes()))
 }
@@ -146,7 +146,7 @@ func (s *Server) routes() http.Handler {
 	static, _ := fs.Sub(webFS, "web")
 
 	mux.HandleFunc("GET /login", s.loginPage)
-	mux.HandleFunc("GET /join", func(w http.ResponseWriter, r *http.Request) { s.page(w, "web/join.html") })
+	mux.HandleFunc("GET /join", func(w http.ResponseWriter, r *http.Request) { s.page(w, "web/join.html", s.ev) })
 	mux.HandleFunc("POST /api/login", s.apiLogin)
 	mux.HandleFunc("POST /api/invite", s.apiInviteInfo)
 	mux.HandleFunc("POST /api/register", s.apiRegister)
@@ -161,9 +161,11 @@ func (s *Server) routes() http.Handler {
 	mux.Handle("GET /maps/", s.withPageAuth(http.StripPrefix("/maps/",
 		http.FileServer(http.Dir(filepath.Join(s.dataDir, "maps")))).ServeHTTP))
 	mux.HandleFunc("GET /{$}", s.withPageAuth(s.indexPage))
+	mux.HandleFunc("GET /archive/{id}", s.withPageAuth(s.archivePage))
 
 	mux.HandleFunc("POST /api/logout", s.withAPIAuth(s.apiLogout))
 	mux.HandleFunc("GET /api/state", s.withAPIAuth(s.apiState))
+	mux.HandleFunc("GET /api/events", s.withAPIAuth(s.apiEvents))
 	mux.HandleFunc("POST /api/circles", s.withAPIAuth(s.apiCreateCircle))
 	mux.HandleFunc("PATCH /api/circles/{id}", s.withAPIAuth(s.apiPatchCircle))
 	mux.HandleFunc("PUT /api/circles/{id}", s.withAPIAuth(s.apiPatchCircle)) // 更新前の画面を開いたままの端末用
@@ -195,7 +197,7 @@ func (s *Server) routes() http.Handler {
 }
 
 func (s *Server) indexPage(w http.ResponseWriter, r *http.Request) {
-	s.page(w, "web/index.html")
+	s.page(w, "web/index.html", s.ev)
 }
 
 func (s *Server) loginPage(w http.ResponseWriter, r *http.Request) {
@@ -203,7 +205,7 @@ func (s *Server) loginPage(w http.ResponseWriter, r *http.Request) {
 		http.Redirect(w, r, "/", http.StatusFound)
 		return
 	}
-	s.page(w, "web/login.html")
+	s.page(w, "web/login.html", s.ev)
 }
 
 // webVersion は web/ の中身から決まる版。JS や CSS の URL に付け、更新したら必ず読み直させる
@@ -222,7 +224,7 @@ var webVersion = sync.OnceValue(func() string {
 func init() { mime.AddExtensionType(".webmanifest", "application/manifest+json") }
 
 // page は {{EVENT}} をイベント名に、{{V}} を版に置き換えてHTMLを返す
-func (s *Server) page(w http.ResponseWriter, name string) {
+func (s *Server) page(w http.ResponseWriter, name string, ev *Event) {
 	data, err := webFS.ReadFile(name)
 	if err != nil {
 		http.Error(w, "page not found", 500)
@@ -230,5 +232,5 @@ func (s *Server) page(w http.ResponseWriter, name string) {
 	}
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	w.Header().Set("Cache-Control", "no-cache")
-	strings.NewReplacer("{{EVENT}}", html.EscapeString(s.ev.Name), "{{V}}", webVersion()).WriteString(w, string(data))
+	strings.NewReplacer("{{EVENT}}", html.EscapeString(ev.Name), "{{V}}", webVersion()).WriteString(w, string(data))
 }

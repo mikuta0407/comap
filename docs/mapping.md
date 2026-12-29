@@ -96,6 +96,7 @@ sudo apt install fonts-noto-cjk
 ### 1. event.json と地図
 
 1. `events/c109/event.json` を写して、日程、館、地図の URL を書き換える。
+   `size` には地図画像の幅と高さを書く(画像が無いときに図形で表示するため)。
 2. 起動すると、地図が `data/maps/<ID>/` に PNG で入る。
 3. 座標を作るのに使った PDF の `sha256` を書く。後で配布元が差し替わると、起動時に警告が出る。
 

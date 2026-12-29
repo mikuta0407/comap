@@ -20,7 +20,7 @@ func pngOf(w, h int) string {
 func TestCircleImage(t *testing.T) {
 	a := newTestApp(t)
 	files := func() int {
-		fs, _ := os.ReadDir(a.s.imageDir)
+		fs, _ := os.ReadDir(filepath.Join(a.s.imageDir, "c109"))
 		return len(fs)
 	}
 	c := a.seed()
@@ -111,12 +111,15 @@ func TestImagesByEvent(t *testing.T) {
 	if !fileExists(filepath.Join(root, "c109", pic)) || !fileExists(filepath.Join(root, "c108", oldPic)) || fileExists(filepath.Join(root, pic)) {
 		t.Fatal("画像がイベントごとに移っていない")
 	}
-	a.s.imageDir = filepath.Join(root, "c109")
+	a.s.imageDir = root
 	if a.do("GET", "/images/"+pic, "").Code != 200 {
 		t.Error("移した画像が見られない")
 	}
+	if a.do("GET", "/images/"+oldPic, "").Code != 200 {
+		t.Error("過去の回の画像が見られない")
+	}
 	// ディレクトリごと消しても、サークルは残り、また登録できる
-	os.RemoveAll(a.s.imageDir)
+	os.RemoveAll(filepath.Join(root, "c109"))
 	if a.do("GET", "/images/"+pic, "").Code != 404 {
 		t.Error("消した画像が 404 にならない")
 	}

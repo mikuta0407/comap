@@ -18,12 +18,16 @@ function onMap(c) { return c.category !== 'online' && c.category !== 'skip'; }
 const CAT_KEYS = Object.keys(CATS);
 const CAT_ORDER = { must: 0, errand: 1, want: 2, maybe: 3, online: 4, skip: 5 };
 
+// 過去の回(/archive/<ID>)を開いているときの、その回の ID。今の回なら空。
+// 会場で使う今の回の控えと表示設定を壊さないよう、過去の回では端末に何も保存しない(購入チェックの未送信分は除く)
+const ARCHIVE = (location.pathname.match(/^\/archive\/([^/]+)$/) || [])[1] || '';
+
 let state = { me: {}, groups: [], group: null, event: {}, maps: [], areas: [], circles: [], blocks: [], days: [] };
 let mapImages = {}; // map_id -> {img, w, h, ok}
 let cur = {
   day: 1, map: '', group: 0, view: 'map',
   cats: new Set(CAT_KEYS), requester: '', hideDone: false, rot: 0,
-  calib: false, posEdit: false, sel: null, placing: null, allDays: false, sort: 'space',
+  calib: false, posEdit: false, sel: null, placing: null, locked: !!ARCHIVE, allDays: false, sort: 'space',
 };
 const VIEW_DEFAULTS = { mapOpacity: 55, vectorOpacity: 100, labelSize: 36, picSize: 180, labelMode: 'pic' }; // 画像と図形の濃さ(%)、ラベルの文字と画像の大きさ、ラベルに出すもの(pic / text / both)
 Object.assign(cur, VIEW_DEFAULTS);
@@ -59,9 +63,9 @@ function toast(msg, ok = false) {
 const API_TIMEOUT = 15000;
 let mutSeq = 0;       // 更新系APIの開始・終了ごとに増える(同期の応答が古くないかの判定用)
 let stateETag = null;
-// 見ているグループ。タブごとに違うグループを開けるよう、毎回サーバーに伝える
+// 見ている回とグループ。タブごとに違うものを開けるよう、毎回サーバーに伝える
 // 'all' は参加している全グループ。追加するときは opts.group で1つに決める
-function groupHeader(id = cur.group) { return id ? { 'X-Comap-Group': String(id) } : {}; }
+function groupHeader(id = cur.group) { return { ...(ARCHIVE ? { 'X-Comap-Event': ARCHIVE } : {}), ...(id ? { 'X-Comap-Group': String(id) } : {}) }; }
 function shownGroup(st) { return st.all ? 'all' : st.group ? st.group.id : 0; }
 function groupName(id) { const g = state.groups.find((x) => x.id === id); return g ? g.name : ''; }
 // 失敗時は例外を投げる。e.status は HTTPステータス、通信できなかった場合は 0
@@ -100,6 +104,7 @@ async function api(method, url, body, opts = {}) {
 }
 
 function savePrefs() {
+  if (ARCHIVE) return;
   try {
     localStorage.setItem('comap_prefs', JSON.stringify({
       day: cur.day, map: cur.map, group: cur.group, view: cur.view, cats: [...cur.cats], knownCats: CAT_KEYS,
@@ -122,8 +127,10 @@ function loadPrefs() {
       const known = p.knownCats || ['must', 'want', 'maybe', 'skip', 'errand'];
       cur.cats = new Set(CAT_KEYS.filter((k) => p.cats.includes(k) || !known.includes(k)));
     }
-    cur.requester = p.requester || '';
-    cur.hideDone = !!p.hideDone;
+    if (!ARCHIVE) { // 買い物の途中の絞り込みは、記録を見るときには効かせない
+      cur.requester = p.requester || '';
+      cur.hideDone = !!p.hideDone;
+    }
     cur.allDays = !!p.allDays;
     cur.sort = p.sort || 'space';
     if ([1, 2, 3].includes(p.rot)) cur.rot = p.rot;
@@ -358,10 +365,12 @@ async function loadState(opts) {
 const SNAP_KEY = 'comap_snapshot';
 let needFull = false; // 保存した内容で開いた後、ブロック枠なども含めて取り直す必要がある
 function saveSnapshot() {
+  if (ARCHIVE) return;
   try { localStorage.setItem(SNAP_KEY, JSON.stringify({ at: Date.now(), state })); } catch (e) {}
 }
 function forgetSnapshot() { localStorage.removeItem(SNAP_KEY); }
 function readSnapshot() {
+  if (ARCHIVE) return null;
   try {
     const snap = JSON.parse(localStorage.getItem(SNAP_KEY));
     return snap && snap.state.blocks && snap.state.circles ? snap : null;
@@ -369,7 +378,7 @@ function readSnapshot() {
 }
 // 地図の画像を端末に控える(sw.js が圏外のときに使う)
 async function keepMaps() {
-  if (!('caches' in window) || !navigator.serviceWorker) return;
+  if (ARCHIVE || !('caches' in window) || !navigator.serviceWorker) return;
   try {
     const c = await caches.open('comap-maps');
     const urls = state.maps.map((m) => new URL(m.image, location).href);
@@ -395,7 +404,7 @@ async function fetchPic(name) {
   if (!res) {
     res = await fetch(picURL(name), { signal: AbortSignal.timeout(60000) });
     if (!res.ok) throw new Error(String(res.status));
-    if (cache) await cache.put(picURL(name), res.clone()).catch(() => {}); // 容量不足でも表示はできる
+    if (cache && !ARCHIVE) await cache.put(picURL(name), res.clone()).catch(() => {}); // 容量不足でも表示はできる
   }
   const src = URL.createObjectURL(await res.blob());
   const img = new Image();
@@ -426,6 +435,7 @@ async function loadPics() {
 async function dropPics() {
   const used = new Set(state.circles.map((c) => c.image));
   for (const [name, p] of pics) if (!used.has(name)) { URL.revokeObjectURL(p.src); pics.delete(name); }
+  if (ARCHIVE) return;
   try {
     const c = await caches.open(PIC_CACHE);
     for (const k of await c.keys()) if (!used.has(k.url.split('/').pop())) await c.delete(k);
@@ -444,11 +454,11 @@ function picsLoaded() { // 続けて届いた分は、まとめて描き直す
 // 地図は重いので、画面を先に出してから1枚ずつ読む(表示中の地図を優先)
 const mapLoads = {};
 function loadMap(id) {
-  if (mapImages[id] && mapImages[id].ok) return Promise.resolve();
+  if (mapImages[id] && mapImages[id].img) return Promise.resolve();
   if (mapLoads[id]) return mapLoads[id];
   const m = state.maps.find((x) => x.id === id);
   if (!m) return Promise.resolve();
-  delete mapImages[id];
+  if (mapImages[id] && !mapImages[id].ok) delete mapImages[id];
   mapLoads[id] = (async () => {
     try {
       const res = await fetch(m.image);
@@ -459,7 +469,8 @@ function loadMap(id) {
       await new Promise((ok, ng) => { img.onload = ok; img.onerror = ng; img.src = src; });
       mapImages[id] = { img, src, w: img.naturalWidth, h: img.naturalHeight, ok: true };
     } catch (e) {
-      mapImages[id] = { img: null, w: 0, h: 0, ok: false };
+      // 大きさが分かっていれば、画像が無くても図形で表示できる(showVector)
+      mapImages[id] = m.size && state.blocks.some((b) => b.map_id === id) ? { img: null, src: '', w: m.size[0], h: m.size[1], ok: true } : { img: null, w: 0, h: 0, ok: false };
     }
     delete mapLoads[id];
     if (cur.view === 'map') { if (id === cur.map) renderMap(); else renderUnplaced(); }
@@ -507,7 +518,7 @@ async function flushPending() {
       const saved = await api('PATCH', `/api/${kind}s/${id}`, sent, { quiet: true });
       settle();
       needRender = true;
-      replaceCircle(saved);
+      if (state.circles.some((c) => c.id === saved.id)) replaceCircle(saved); // 別の回やグループで付けたチェックのこともある
     } catch (e) {
       if (e.status === 404 || e.status === 400) {
         settle();
@@ -869,13 +880,14 @@ function renderUnplaced() {
     const chip = document.createElement('span');
     chip.className = 'uchip';
     chip.textContent = `${spaceStr(c)} ${c.name}`;
-    chip.title = 'クリックして地図上に配置';
+    chip.title = cur.locked ? '' : 'クリックして地図上に配置';
     chip.onclick = () => startPlacing(c);
     box.appendChild(chip);
   }
 }
 
 function startPlacing(c) {
+  if (cur.locked) { selectCircle(c.id); return; }
   cur.placing = c.id;
   const hint = $('#placeHint');
   hint.hidden = false;
@@ -892,7 +904,8 @@ function stopPlacing() {
 let vectorCache = {};
 // 枠の無い地図では真っ白になり、ブロック調整では下絵が要るので、画像を出す
 function showVector() {
-  return cur.vector && !cur.calib && state.blocks.some((b) => b.map_id === cur.map);
+  const noImage = mapImages[cur.map] && !mapImages[cur.map].img;
+  return (cur.vector || noImage) && !cur.calib && state.blocks.some((b) => b.map_id === cur.map);
 }
 function vectorMap(mapId, dim) {
   const hit = vectorCache[mapId];
@@ -1224,7 +1237,7 @@ function openPanel(c) {
   formBase = c ? structuredClone(c) : null;
   panel.hidden = false;
   const gname = state.groups.length < 2 ? '' : c ? groupName(c.group_id) : state.group ? state.group.name : '';
-  $('#panelTitle').textContent = (c ? `${spaceStr(c)} を編集` : '新規サークル') + (gname && `(${gname})`);
+  $('#panelTitle').textContent = (c ? spaceStr(c) + (cur.locked ? '' : ' を編集') : '新規サークル') + (gname && `(${gname})`);
   $('#addGroupWrap').hidden = !!c || !state.all;
   fillTargets($('#addGroup'));
   form.day.value = c ? c.day : cur.day;
@@ -1254,6 +1267,7 @@ function openPanel(c) {
 let cleanForm = ''; // 最後に開いた/保存した時点の入力内容
 function markFormClean() { cleanForm = JSON.stringify(collectForm()); }
 function startAdd() {
+  if (cur.locked) return;
   if (!state.group && !state.all) { openGroupDlg(); return; }
   if (!confirmDiscard('新しく追加します')) return;
   cur.sel = null;
@@ -1288,7 +1302,7 @@ function setCatPick(val) {
     c.className = `chip c-${k}` + (val === k ? ' on' : '');
     c.textContent = CATS[k].label;
     c.dataset.cat = k;
-    c.onclick = () => setCatPick(k);
+    c.onclick = () => { if (!cur.locked) setCatPick(k); };
     box.appendChild(c);
   }
   box.dataset.value = val;
@@ -1372,7 +1386,7 @@ function formChanges(data, base) {
 const submitBtn = form.querySelector('[type=submit]');
 form.addEventListener('submit', async (e) => {
   e.preventDefault();
-  if (submitBtn.disabled) return;
+  if (submitBtn.disabled || cur.locked) return;
   const data = collectForm();
   const target = editing, pic = newImage;
   let saved, picFailed = false;
@@ -1490,7 +1504,7 @@ $('#picPaste').onclick = async () => {
 };
 // パネルを開いている間は、Ctrl+V でも貼り付けられる。文字の貼り付けは邪魔しない
 document.addEventListener('paste', (e) => {
-  if (panel.hidden || document.querySelector('dialog[open]') || e.clipboardData.types.includes('text/plain')) return;
+  if (panel.hidden || cur.locked || document.querySelector('dialog[open]') || e.clipboardData.types.includes('text/plain')) return;
   const file = [...e.clipboardData.files].find((f) => f.type.startsWith('image/'));
   if (file) { e.preventDefault(); usePicture(file); }
 });
@@ -1550,6 +1564,7 @@ function renderList() {
     <th>✓</th>${cur.allDays ? '<th>日</th>' : ''}<th>スペース</th><th>サークル</th><th>品目 / メモ</th><th style="text-align:right">小計</th><th></th>
   </tr></thead><tbody>`;
   let total = 0, bought = 0, hasSkip = false;
+  const lock = cur.locked ? ' disabled' : '';
   for (const c of cs) {
     const done = circleDone(c);
     let sub = 0, subBought = 0;
@@ -1560,7 +1575,7 @@ function renderList() {
         sub += amt;
         if (it.purchased) subBought += amt;
         cellHTML += `<div class="item-line${it.purchased ? ' bought' : ''}">
-          <input type="checkbox" data-cid="${c.id}" data-iid="${it.id}" ${it.purchased ? 'checked' : ''}>
+          <input type="checkbox" data-cid="${c.id}" data-iid="${it.id}" ${it.purchased ? 'checked' : ''}${lock}>
           <span class="iname">${esc(it.name) || '(品名なし)'}</span>
           ${it.requester ? `<span class="req-badge">${esc(it.requester)}</span>` : ''}
           <span class="price">¥${it.price.toLocaleString()}×${it.qty}</span>
@@ -1576,7 +1591,7 @@ function renderList() {
     total += skipped ? subBought : sub;
     bought += subBought;
     html += `<tr class="circle-row${done ? ' done' : ''}" data-cid="${c.id}">
-      <td class="c-chk"><input type="checkbox" class="cdone" data-cid="${c.id}" ${done ? 'checked' : ''} title="購入完了"></td>
+      <td class="c-chk"><input type="checkbox" class="cdone" data-cid="${c.id}" ${done ? 'checked' : ''}${lock} title="購入完了"></td>
       ${cur.allDays ? `<td class="c-day">${c.day}日目</td>` : ''}
       <td class="sp">${esc(spaceStr(c))}</td>
       <td class="c-name"><span class="catdot" style="background:${catOf(c).color}"></span>${esc(c.name)}${state.all ? ` <span class="grp-badge">${esc(groupName(c.group_id))}</span>` : ''}${c.requester ? ` <span class="req-badge">${esc(c.requester)}</span>` : ''}</td>
@@ -1783,6 +1798,39 @@ async function saveFile(blob, name) {
   setTimeout(() => URL.revokeObjectURL(a.href), 5000);
 }
 $('#miCSV').onclick = $('#listCSVBtn').onclick = exportCSV;
+
+/* ================= 過去の回 ================= */
+const archiveDlg = $('#archiveDlg');
+$('#miArchive').onclick = async () => {
+  menu.hidden = true;
+  let events;
+  try { events = await api('GET', '/api/events'); } catch (e) { return; }
+  $('#archiveList').replaceChildren(...events.map((ev) => {
+    const text = `${ev.name}(${ev.circles}件)${ev.current ? ' 今の回' : ''}${ev.missing ? ' 定義が無いため開けません' : ''}`;
+    return listItem(text, !ev.missing && ['開く', () => { if (confirmDiscard(`${ev.name}を開きます`)) location.href = '/archive/' + ev.id; }]);
+  }));
+  if (!events.length) $('#archiveList').replaceChildren(listItem('サークルを登録した回がありません'));
+  archiveDlg.showModal();
+};
+$('#archiveClose').onclick = () => archiveDlg.close();
+function renderLock() {
+  document.body.classList.toggle('locked', cur.locked);
+  $('#formLock').disabled = cur.locked;
+  $('#archiveBar').hidden = !ARCHIVE;
+  $('#archiveBar').classList.toggle('open', !cur.locked);
+  $('#lockState').textContent = cur.locked ? '閲覧のみ' : '編集できます';
+  $('#lockBtn').textContent = cur.locked ? '🔓 ロック解除' : '🔒 ロックする';
+}
+$('#lockBtn').onclick = () => {
+  if (!cur.locked && !confirmDiscard('ロックします')) return;
+  cur.locked = !cur.locked;
+  cur.posEdit = cur.calib = false;
+  $('#miPosEdit').classList.remove('on');
+  $('#miCalib').classList.remove('on');
+  stopPlacing();
+  if (!panel.hidden) { if (editing) openPanel(editing); else closePanel(); }
+  renderAll();
+};
 
 /* ================= グループとアカウント ================= */
 const groupDlg = $('#groupDlg');
@@ -2005,7 +2053,7 @@ $('#miExport').onclick = async () => {
   ctx.fillRect(0, 0, canvas.width, canvas.height);
   ctx.scale(v.k, v.k);
   ctx.translate(-v.x, -v.y); // 以後は画面と同じ座標で描く
-  if (!showVector()) {
+  if (!showVector() && dim.img) {
     ctx.globalAlpha = cur.mapOpacity / 100;
     const o = toView({ x: 0, y: 0 }, dim);
     ctx.save();
@@ -2048,6 +2096,7 @@ $('#miExport').onclick = async () => {
 
 /* ================= 全体描画 ================= */
 function renderAll() {
+  renderLock();
   // 保存済みの設定と入力欄の見た目を合わせる
   $('#groupName').textContent = state.all ? 'すべて' : state.group ? groupLabel(state.group) : '(なし)';
   fillGroups($('#groupQuick'));

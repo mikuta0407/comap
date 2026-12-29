@@ -26,7 +26,11 @@ func apiError(w http.ResponseWriter, status int, err error) {
 // apiState は全データを返す。?lite=1 は定期同期用で、ブロック枠を省く。
 // 内容が変わっていなければ 304 を返し、弱い電波での通信量を抑える。
 func (s *Server) apiState(w http.ResponseWriter, r *http.Request) {
-	u := userOf(r)
+	ev, ok := s.eventOf(w, r)
+	if !ok {
+		return
+	}
+	db, u := s.db.at(ev), userOf(r)
 	groups, err := s.db.groupsOf(u.ID)
 	if err != nil {
 		apiError(w, 500, err)
@@ -43,20 +47,20 @@ func (s *Server) apiState(w http.ResponseWriter, r *http.Request) {
 	} else if group = s.currentGroup(r, groups, false); group != nil {
 		gids = []int64{group.ID}
 	}
-	circles, err := s.db.listCircles(gids...)
+	circles, err := db.listCircles(gids...)
 	if err != nil {
 		apiError(w, 500, err)
 		return
 	}
 	areas := []string{}
-	for _, a := range s.ev.Areas {
+	for _, a := range ev.Areas {
 		areas = append(areas, a.Name)
 	}
 	state := map[string]any{
-		"event":   map[string]string{"id": s.ev.ID, "name": s.ev.Name, "example": s.ev.Example},
-		"days":    s.ev.Days,
+		"event":   map[string]string{"id": ev.ID, "name": ev.Name, "example": ev.Example},
+		"days":    ev.Days,
 		"areas":   areas,
-		"maps":    s.ev.clientMaps(),
+		"maps":    ev.clientMaps(),
 		"circles": circles,
 		"me":      u,
 		"groups":  groups,
@@ -64,8 +68,8 @@ func (s *Server) apiState(w http.ResponseWriter, r *http.Request) {
 		"all":     all,
 	}
 	if r.URL.Query().Get("lite") == "" {
-		state["scenery"] = s.ev.Scenery
-		if state["blocks"], err = s.db.listBlocks(); err != nil {
+		state["scenery"] = ev.Scenery
+		if state["blocks"], err = db.listBlocks(); err != nil {
 			apiError(w, 500, err)
 			return
 		}
@@ -149,6 +153,10 @@ func (ev *Event) normalizeCircle(c *Circle) {
 }
 
 func (s *Server) apiCreateCircle(w http.ResponseWriter, r *http.Request) {
+	ev, ok := s.eventOf(w, r)
+	if !ok {
+		return
+	}
 	gid, ok := s.writeGroup(w, r)
 	if !ok {
 		return
@@ -159,13 +167,13 @@ func (s *Server) apiCreateCircle(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	c.ID, c.Image = 0, ""
-	s.ev.normalizeCircle(&c)
+	ev.normalizeCircle(&c)
 	var err error
 	if c.URL, err = normalizeURL(c.URL); err != nil {
 		apiError(w, 400, err)
 		return
 	}
-	if err := s.db.createCircle(gid, &c); err != nil {
+	if err := s.db.at(ev).createCircle(gid, &c); err != nil {
 		apiError(w, 500, err)
 		return
 	}
@@ -205,7 +213,18 @@ func (s *Server) apiPatchCircle(w http.ResponseWriter, r *http.Request) {
 		apiError(w, 400, err)
 		return
 	}
-	c, err := s.db.patchCircle(userOf(r).ID, id, body)
+	// 館や日程の解釈は、開いている画面ではなく、そのサークルのイベントに合わせる
+	evID, err := s.db.checkCircle(userOf(r).ID, id)
+	if err != nil {
+		saveError(w, err)
+		return
+	}
+	ev, err := s.event(evID)
+	if err != nil {
+		saveError(w, badRequest{err})
+		return
+	}
+	c, err := s.db.at(ev).patchCircle(userOf(r).ID, id, body)
 	if err != nil {
 		saveError(w, err)
 		return
@@ -244,23 +263,27 @@ func (s *Server) apiDeleteCircle(w http.ResponseWriter, r *http.Request) {
 		apiError(w, 400, err)
 		return
 	}
-	image, err := s.db.deleteCircle(userOf(r).ID, id)
+	evID, image, err := s.db.deleteCircle(userOf(r).ID, id)
 	if err != nil {
 		apiError(w, 500, err)
 		return
 	}
-	s.removeImage(image)
+	s.removeImage(evID, image)
 	writeJSON(w, 200, map[string]bool{"ok": true})
 }
 
 func (s *Server) apiCreateBlock(w http.ResponseWriter, r *http.Request) {
+	ev, ok := s.eventOf(w, r)
+	if !ok {
+		return
+	}
 	var b BlockRect
 	if err := json.NewDecoder(r.Body).Decode(&b); err != nil {
 		apiError(w, 400, err)
 		return
 	}
 	b.ID = 0
-	if err := s.db.saveBlock(&b); err != nil {
+	if err := s.db.at(ev).saveBlock(&b); err != nil {
 		apiError(w, 500, err)
 		return
 	}
@@ -331,6 +354,11 @@ func splitImportLine(line string) []string {
 }
 
 func (s *Server) apiImport(w http.ResponseWriter, r *http.Request) {
+	ev, ok := s.eventOf(w, r)
+	if !ok {
+		return
+	}
+	db := s.db.at(ev)
 	var req struct {
 		Text string `json:"text"`
 	}
@@ -349,7 +377,7 @@ func (s *Server) apiImport(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	existing, err := s.db.listCircles(gid)
+	existing, err := db.listCircles(gid)
 	if err != nil {
 		apiError(w, 500, err)
 		return
@@ -380,19 +408,19 @@ func (s *Server) apiImport(w http.ResponseWriter, r *http.Request) {
 
 		dayStr := strings.TrimSpace(strings.TrimSuffix(toHalfWidth(get(0)), "日目"))
 		day, err := strconv.Atoi(dayStr)
-		if err != nil || day < 1 || day > len(s.ev.Days) {
-			errs = append(errs, fmt.Sprintf("%d行目: 日が不正です(1〜%d): %q", ln+1, len(s.ev.Days), get(0)))
+		if err != nil || day < 1 || day > len(ev.Days) {
+			errs = append(errs, fmt.Sprintf("%d行目: 日が不正です(1〜%d): %q", ln+1, len(ev.Days), get(0)))
 			continue
 		}
 		c.Day = day
 
-		m := s.ev.spaceRe.FindStringSubmatch(strings.TrimSpace(toHalfWidth(get(1))))
+		m := ev.spaceRe.FindStringSubmatch(strings.TrimSpace(toHalfWidth(get(1))))
 		if m == nil {
-			errs = append(errs, fmt.Sprintf("%d行目: スペースを解釈できません(例: %s): %q", ln+1, s.ev.Example, get(1)))
+			errs = append(errs, fmt.Sprintf("%d行目: スペースを解釈できません(例: %s): %q", ln+1, ev.Example, get(1)))
 			continue
 		}
 		c.Area = m[1]
-		c.Block = s.ev.normalizeBlock(m[1], m[2])
+		c.Block = ev.normalizeBlock(m[1], m[2])
 		c.Num, _ = strconv.Atoi(m[3])
 		c.Side = strings.ToLower(m[4])
 
@@ -418,7 +446,7 @@ func (s *Server) apiImport(w http.ResponseWriter, r *http.Request) {
 			skipped++
 			continue
 		}
-		if err := s.db.createCircle(gid, &c); err != nil {
+		if err := db.createCircle(gid, &c); err != nil {
 			apiError(w, 500, err)
 			return
 		}

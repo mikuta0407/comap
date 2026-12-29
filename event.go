@@ -43,6 +43,7 @@ type EventMap struct {
 	Label  string     `json:"label"`
 	Area   string     `json:"area"`
 	Image  string     `json:"image"`  // <data>/maps/<イベントID>/ の中のファイル名
+	Size   []int      `json:"size"`   // 画像の幅と高さ(省略可)。あれば、画像が無くても図形で表示できる
 	Source *MapSource `json:"source"` // 画像が無いときの取得元(省略可)
 }
 
@@ -121,6 +122,8 @@ func (ev *Event) init() error {
 			return fmt.Errorf("地図 %s の area %q が areas にありません", m.ID, m.Area)
 		case !imageRe.MatchString(m.Image):
 			return fmt.Errorf("地図 %s の image %q が不正です", m.ID, m.Image)
+		case m.Size != nil && (len(m.Size) != 2 || m.Size[0] < 1 || m.Size[1] < 1):
+			return fmt.Errorf("地図 %s の size は [幅, 高さ] にしてください", m.ID)
 		}
 		maps[m.ID] = true
 	}
@@ -158,11 +161,11 @@ func (ev *Event) normalizeBlock(area, block string) string {
 }
 
 // clientMaps は画面に渡す地図の一覧
-func (ev *Event) clientMaps() []map[string]string {
-	out := []map[string]string{}
+func (ev *Event) clientMaps() []map[string]any {
+	out := []map[string]any{}
 	for _, m := range ev.Maps {
-		out = append(out, map[string]string{
-			"id": m.ID, "label": m.Label, "area": m.Area, "image": "/maps/" + ev.ID + "/" + m.Image,
+		out = append(out, map[string]any{
+			"id": m.ID, "label": m.Label, "area": m.Area, "image": "/maps/" + ev.ID + "/" + m.Image, "size": m.Size,
 		})
 	}
 	return out

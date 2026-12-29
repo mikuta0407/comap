@@ -17,6 +17,7 @@ self.addEventListener('fetch', (e) => {
   } else if (url.pathname.startsWith('/static/')) {
     e.respondWith(caches.open(SHELL).then((c) => c.match(e.request)).then((r) => r || fetch(e.request)));
   } else if (url.pathname.startsWith('/maps/')) {
+    if (new URL(e.request.referrer || location.href).pathname.startsWith('/archive/')) return; // 過去の回の地図は控えない
     e.respondWith(openMap(e));
   }
 });
