@@ -36,7 +36,7 @@ func newTestApp(t *testing.T) *testApp {
 	if err := db.createSession("tok", 1); err != nil {
 		t.Fatal(err)
 	}
-	s := &Server{db: db, ev: ev, dataDir: t.TempDir()}
+	s := &Server{db: db, ev: ev, dataDir: t.TempDir(), imageDir: t.TempDir()}
 	return &testApp{t, s, s.routes()}
 }
 

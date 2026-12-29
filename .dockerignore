@@ -3,6 +3,7 @@
 .playwright-mcp
 comap
 data
+images
 ref
 tools
 Dockerfile

@@ -31,7 +31,7 @@
       <button id="miPrint">リスト印刷</button>
       <button id="miCSV">リストCSV書き出し</button>
       <button id="miVector">図形だけで表示(画像なし)</button>
-      <button id="miView">表示設定(地図の濃さ・文字)</button>
+      <button id="miView">表示設定(濃さ・文字・画像)</button>
       <button id="miPosEdit">位置編集モード</button>
       <button id="miCalib">ブロック調整モード</button>
       <button id="miReload">再読み込み</button>
@@ -63,6 +63,8 @@
       <div class="vs-head"><b>表示設定</b><button id="viewClose" title="閉じる">✕</button></div>
       <label><b id="setOpacityName">図形の濃さ</b> <span id="setOpacityVal"></span><input id="setOpacity" type="range" min="10" max="100" step="5"></label>
       <label>文字サイズ <span id="setLabelVal"></span><input id="setLabel" type="range" min="20" max="80" step="2"></label>
+      <label>ラベル <select id="setMode"><option value="pic">画像だけ(無ければ文字)</option><option value="text">文字だけ</option><option value="both">文字+画像</option></select></label>
+      <label>画像の大きさ <span id="setPicVal"></span><input id="setPic" type="range" min="80" max="400" step="10"></label>
       <label>開いたときの地図 <select id="setRaster"><option value="">図形だけ(標準)</option><option value="1">画像</option></select></label>
       <button id="viewReset">標準に戻す</button>
     </div>
@@ -112,6 +114,18 @@
     <datalist id="reqList"></datalist>
     <label>URL(お品書きなど) <a id="urlOpen" target="_blank" rel="noopener noreferrer" hidden>開く ↗</a>
       <input name="url" inputmode="url" autocapitalize="off" autocomplete="off" spellcheck="false" placeholder="https://"></label>
+
+    <div class="picbox">
+      <span class="pichead">画像(サークルカットなど。地図のラベルに出ます)</span>
+      <img id="picPreview" alt="登録する画像" hidden>
+      <div class="picbtns">
+        <button type="button" id="picBrowse">参照…</button>
+        <button type="button" id="picPaste">貼り付け</button>
+        <button type="button" id="picRemove" hidden>外す</button>
+        <span id="picNote" hidden>「保存」で反映されます</span>
+      </div>
+      <input type="file" id="picFile" accept="image/*" hidden>
+    </div>
 
     <div class="memoswitch">
       <label><input type="radio" name="memo_mode" value="items">アイテムリスト</label>

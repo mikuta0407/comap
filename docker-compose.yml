@@ -13,3 +13,5 @@ services:
       COMAP_EVENT: ${COMAP_EVENT:-c109}
     volumes:
       - ./data:/data
+      # サークルの画像。別のディスクに置くときは .env の COMAP_IMAGES_DIR で変える
+      - ${COMAP_IMAGES_DIR:-./images}:/images

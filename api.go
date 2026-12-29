@@ -158,7 +158,7 @@ func (s *Server) apiCreateCircle(w http.ResponseWriter, r *http.Request) {
 		apiError(w, 400, err)
 		return
 	}
-	c.ID = 0
+	c.ID, c.Image = 0, ""
 	s.ev.normalizeCircle(&c)
 	var err error
 	if c.URL, err = normalizeURL(c.URL); err != nil {
@@ -244,10 +244,12 @@ func (s *Server) apiDeleteCircle(w http.ResponseWriter, r *http.Request) {
 		apiError(w, 400, err)
 		return
 	}
-	if err := s.db.deleteCircle(userOf(r).ID, id); err != nil {
+	image, err := s.db.deleteCircle(userOf(r).ID, id)
+	if err != nil {
 		apiError(w, 500, err)
 		return
 	}
+	s.removeImage(image)
 	writeJSON(w, 200, map[string]bool{"ok": true})
 }
 

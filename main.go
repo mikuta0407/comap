@@ -22,15 +22,17 @@ import (
 var webFS embed.FS
 
 type Server struct {
-	db      *DB
-	ev      *Event
-	dataDir string
-	logins  loginLimiter
+	db       *DB
+	ev       *Event
+	dataDir  string
+	imageDir string
+	logins   loginLimiter
 }
 
 func main() {
 	addr := flag.String("addr", ":8080", "listen address")
 	dataDir := flag.String("data", "./data", "data directory (comap.db, maps/)")
+	imageDir := flag.String("images", os.Getenv("COMAP_IMAGES"), "directory of circle images (default <data>/images, or env COMAP_IMAGES)")
 	password := flag.String("password", os.Getenv("COMAP_PASSWORD"), "password of the first admin, used only when no user exists (or env COMAP_PASSWORD)")
 	admin := flag.String("admin", envOr("COMAP_ADMIN", "admin"), "name of the first admin (or env COMAP_ADMIN)")
 	reset := flag.String("reset-password", "", "print a password reset link for the user and exit")
@@ -83,7 +85,14 @@ func main() {
 		go fetchMaps(context.Background(), ev, mapDir)
 	}
 
-	s := &Server{db: db, ev: ev, dataDir: *dataDir}
+	if *imageDir == "" {
+		*imageDir = filepath.Join(*dataDir, "images")
+	}
+	if err := os.MkdirAll(*imageDir, 0o755); err != nil {
+		log.Fatal(err)
+	}
+
+	s := &Server{db: db, ev: ev, dataDir: *dataDir, imageDir: *imageDir}
 	log.Printf("comap listening on %s (event: %s, data: %s)", *addr, ev.Name, *dataDir)
 	log.Fatal(http.ListenAndServe(*addr, s.routes()))
 }
@@ -156,6 +165,9 @@ func (s *Server) routes() http.Handler {
 	mux.HandleFunc("PUT /api/circles/{id}", s.withAPIAuth(s.apiPatchCircle)) // 更新前の画面を開いたままの端末用
 	mux.HandleFunc("PATCH /api/items/{id}", s.withAPIAuth(s.apiPatchItem))
 	mux.HandleFunc("DELETE /api/circles/{id}", s.withAPIAuth(s.apiDeleteCircle))
+	mux.HandleFunc("PUT /api/circles/{id}/image", s.withAPIAuth(s.apiPutImage))
+	mux.HandleFunc("DELETE /api/circles/{id}/image", s.withAPIAuth(s.apiDeleteImage))
+	mux.HandleFunc("GET /images/{name}", s.withAPIAuth(s.getImage))
 	mux.HandleFunc("POST /api/import", s.withAPIAuth(s.apiImport))
 	mux.HandleFunc("POST /api/blocks", s.withAdmin(s.apiCreateBlock))
 	mux.HandleFunc("PUT /api/blocks/{id}", s.withAdmin(s.apiUpdateBlock))

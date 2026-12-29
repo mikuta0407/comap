@@ -12,4 +12,4 @@ FROM alpine:3.21
 RUN apk add --no-cache poppler-utils
 COPY --from=build /comap /usr/local/bin/comap
 EXPOSE 8080
-ENTRYPOINT ["comap", "-addr", ":8080", "-data", "/data"]
+ENTRYPOINT ["comap", "-addr", ":8080", "-data", "/data", "-images", "/images"]

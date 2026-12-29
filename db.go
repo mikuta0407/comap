@@ -37,7 +37,8 @@ type Circle struct {
 	Requester    string   `json:"requester"`
 	MemoMode     string   `json:"memo_mode"`
 	Note         string   `json:"note"`
-	URL          string   `json:"url"` // 空か http(s) の URL
+	URL          string   `json:"url"`   // 空か http(s) の URL
+	Image        string   `json:"image"` // 画像のファイル名。変更は /api/circles/{id}/image だけで行う
 	MapID        *string  `json:"map_id"`
 	PosX         *float64 `json:"pos_x"`
 	PosY         *float64 `json:"pos_y"`
@@ -125,6 +126,7 @@ func openDB(path string, ev *Event) (*DB, error) {
 		{"circles", "group_id", "INTEGER REFERENCES user_groups(id) ON DELETE CASCADE"},
 		{"user_groups", "personal_of", "INTEGER REFERENCES users(id) ON DELETE SET NULL"},
 		{"circles", "url", "TEXT NOT NULL DEFAULT ''"},
+		{"circles", "image", "TEXT NOT NULL DEFAULT ''"},
 		{"users", "raster", "INTEGER NOT NULL DEFAULT 0"},
 		{"sessions", "user_id", "INTEGER REFERENCES users(id) ON DELETE CASCADE"},
 	} {
@@ -147,7 +149,7 @@ func (db *DB) listCircles(gids ...int64) ([]Circle, error) {
 		return nil, err
 	}
 	rows, err := db.Query(`SELECT id,group_id,day,area,block,num,side,name,category,requester,memo_mode,note,
-		map_id,pos_x,pos_y,label_dx,label_dy,done_override,url FROM circles WHERE event_id=? AND group_id IN (SELECT value FROM json_each(?))
+		map_id,pos_x,pos_y,label_dx,label_dy,done_override,url,image FROM circles WHERE event_id=? AND group_id IN (SELECT value FROM json_each(?))
 		ORDER BY day,area,block,num,id`, db.ev.ID, string(ids))
 	if err != nil {
 		return nil, err
@@ -159,7 +161,7 @@ func (db *DB) listCircles(gids ...int64) ([]Circle, error) {
 		var c Circle
 		if err := rows.Scan(&c.ID, &c.GroupID, &c.Day, &c.Area, &c.Block, &c.Num, &c.Side, &c.Name, &c.Category,
 			&c.Requester, &c.MemoMode, &c.Note, &c.MapID, &c.PosX, &c.PosY, &c.LabelDX, &c.LabelDY,
-			&c.DoneOverride, &c.URL); err != nil {
+			&c.DoneOverride, &c.URL, &c.Image); err != nil {
 			return nil, err
 		}
 		c.Items = []Item{}
@@ -199,10 +201,10 @@ const canUse = `group_id IN (SELECT group_id FROM members WHERE user_id=?)`
 func getCircle(tx *sql.Tx, uid, id int64) (*Circle, error) {
 	c := Circle{Items: []Item{}}
 	err := tx.QueryRow(`SELECT id,group_id,day,area,block,num,side,name,category,requester,memo_mode,note,
-		map_id,pos_x,pos_y,label_dx,label_dy,done_override,url FROM circles WHERE id=? AND `+canUse, id, uid).Scan(
+		map_id,pos_x,pos_y,label_dx,label_dy,done_override,url,image FROM circles WHERE id=? AND `+canUse, id, uid).Scan(
 		&c.ID, &c.GroupID, &c.Day, &c.Area, &c.Block, &c.Num, &c.Side, &c.Name, &c.Category,
 		&c.Requester, &c.MemoMode, &c.Note, &c.MapID, &c.PosX, &c.PosY, &c.LabelDX, &c.LabelDY,
-		&c.DoneOverride, &c.URL)
+		&c.DoneOverride, &c.URL, &c.Image)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, errNotFound
 	}
@@ -379,9 +381,13 @@ func (db *DB) setPurchased(uid, itemID int64, purchased bool) (*Circle, error) {
 	return c, tx.Commit()
 }
 
-func (db *DB) deleteCircle(uid, id int64) error {
-	_, err := db.Exec(`DELETE FROM circles WHERE id=? AND `+canUse, id, uid)
-	return err
+// deleteCircle は、要らなくなった画像のファイル名も返す
+func (db *DB) deleteCircle(uid, id int64) (image string, err error) {
+	err = db.QueryRow(`DELETE FROM circles WHERE id=? AND `+canUse+` RETURNING image`, id, uid).Scan(&image)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", nil // 他の人が削除済み
+	}
+	return image, err
 }
 
 func (db *DB) listBlocks() ([]BlockRect, error) {

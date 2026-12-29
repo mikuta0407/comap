@@ -25,7 +25,7 @@ let cur = {
   cats: new Set(CAT_KEYS), requester: '', hideDone: false, rot: 0,
   calib: false, posEdit: false, sel: null, placing: null, allDays: false, sort: 'space',
 };
-const VIEW_DEFAULTS = { mapOpacity: 55, vectorOpacity: 100, labelSize: 36 }; // 画像と図形の濃さ(%)、ラベルの文字サイズ
+const VIEW_DEFAULTS = { mapOpacity: 55, vectorOpacity: 100, labelSize: 36, picSize: 180, labelMode: 'pic' }; // 画像と図形の濃さ(%)、ラベルの文字と画像の大きさ、ラベルに出すもの(pic / text / both)
 Object.assign(cur, VIEW_DEFAULTS);
 let vbByMap = {}; // map_id -> viewBox
 let vb = null;
@@ -77,8 +77,8 @@ async function api(method, url, body, opts = {}) {
     try {
       res = await fetch(url, {
         method,
-        headers: { 'Content-Type': 'application/json', ...groupHeader(opts.group) },
-        body: body !== undefined ? JSON.stringify(body) : undefined,
+        headers: { 'Content-Type': body instanceof Blob ? body.type : 'application/json', ...groupHeader(opts.group) },
+        body: body instanceof Blob ? body : body !== undefined ? JSON.stringify(body) : undefined,
         signal: AbortSignal.timeout(opts.timeout || API_TIMEOUT),
       });
     } catch (e) {
@@ -105,6 +105,7 @@ function savePrefs() {
       day: cur.day, map: cur.map, group: cur.group, view: cur.view, cats: [...cur.cats], knownCats: CAT_KEYS,
       requester: cur.requester, hideDone: cur.hideDone, allDays: cur.allDays, sort: cur.sort,
       rot: cur.rot, mapOpacity: cur.mapOpacity, vectorOpacity: cur.vectorOpacity, labelSize: cur.labelSize,
+      picSize: cur.picSize, labelMode: cur.labelMode,
     }));
   } catch (e) {}
 }
@@ -129,6 +130,8 @@ function loadPrefs() {
     if (p.mapOpacity >= 10 && p.mapOpacity <= 100) cur.mapOpacity = p.mapOpacity;
     if (p.vectorOpacity >= 10 && p.vectorOpacity <= 100) cur.vectorOpacity = p.vectorOpacity;
     if (p.labelSize >= 20 && p.labelSize <= 80) cur.labelSize = p.labelSize;
+    if (p.picSize >= 80 && p.picSize <= 400) cur.picSize = p.picSize;
+    if (['pic', 'text', 'both'].includes(p.labelMode)) cur.labelMode = p.labelMode;
   } catch (e) {}
 }
 
@@ -379,6 +382,65 @@ async function keepMaps() {
   } catch (e) {} // 圏外や容量不足。次に開いたときにやり直す
 }
 
+/* ---- サークルの画像 ----
+ * ファイル名は中身が変わるたびに変わるので、一度読んだものは端末の控えを使う(圏外でも出る)。
+ * 読めるまでと読めなかったときは、サークル名を出す。 */
+const PIC_CACHE = 'comap-images';
+const pics = new Map(); // ファイル名 -> { img, src, w, h, el }
+let picLoad = null, picAgain = false;
+function picURL(name) { return new URL('/images/' + name, location).href; }
+async function fetchPic(name) {
+  const cache = 'caches' in window ? await caches.open(PIC_CACHE).catch(() => null) : null;
+  let res = cache && await cache.match(picURL(name));
+  if (!res) {
+    res = await fetch(picURL(name), { signal: AbortSignal.timeout(60000) });
+    if (!res.ok) throw new Error(String(res.status));
+    if (cache) await cache.put(picURL(name), res.clone()).catch(() => {}); // 容量不足でも表示はできる
+  }
+  const src = URL.createObjectURL(await res.blob());
+  const img = new Image();
+  img.src = src;
+  try { await img.decode(); } catch (e) { URL.revokeObjectURL(src); throw e; }
+  // 描き直すたびに読み込み直してちらつかないよう、要素は使い回す
+  pics.set(name, { img, src, w: img.naturalWidth, h: img.naturalHeight, el: elt('image', { href: src, class: 'pic' }) });
+}
+// まだ読んでいない画像を読む。表示中の日を先にする
+async function loadPics() {
+  if (picLoad) { picAgain = true; return picLoad; }
+  picLoad = (async () => {
+    do {
+      picAgain = false;
+      const want = state.circles.filter((c) => c.image).sort((a, b) => (b.day === cur.day) - (a.day === cur.day)).map((c) => c.image);
+      const queue = want.filter((n) => !pics.has(n));
+      await Promise.all([0, 1, 2, 3].map(async () => {
+        for (let name; (name = queue.shift());) {
+          try { await fetchPic(name); picsLoaded(); } catch (e) {} // 次の同期か画面復帰でやり直す
+        }
+      }));
+      await dropPics();
+    } while (picAgain);
+  })();
+  try { await picLoad; } finally { picLoad = null; }
+}
+// 使わなくなった画像を、手元と端末の控えから消す
+async function dropPics() {
+  const used = new Set(state.circles.map((c) => c.image));
+  for (const [name, p] of pics) if (!used.has(name)) { URL.revokeObjectURL(p.src); pics.delete(name); }
+  try {
+    const c = await caches.open(PIC_CACHE);
+    for (const k of await c.keys()) if (!used.has(k.url.split('/').pop())) await c.delete(k);
+  } catch (e) {}
+}
+let picTimer = 0;
+function picsLoaded() { // 続けて届いた分は、まとめて描き直す
+  if (picTimer) return;
+  picTimer = setTimeout(() => {
+    picTimer = 0;
+    if (drag || pointers.size) { picsLoaded(); return; }
+    if (cur.view === 'map') renderOverlay();
+  }, 150);
+}
+
 // 地図は重いので、画面を先に出してから1枚ずつ読む(表示中の地図を優先)
 const mapLoads = {};
 function loadMap(id) {
@@ -519,6 +581,7 @@ async function pullState() {
     }
     relinkEditing();
     needRender = true;
+    loadPics();
   }
   if (full) { Object.assign(state, st); needFull = false; }
   saveSnapshot();
@@ -528,7 +591,8 @@ function startSync() {
   const wake = () => {
     if (document.visibilityState !== 'visible') return;
     sync();
-    loadAllMaps(); // 読み込みに失敗した地図があれば再試行
+    loadAllMaps(); // 読み込みに失敗した地図や画像があれば再試行
+    loadPics();
   };
   setInterval(() => { if (document.visibilityState === 'visible') sync(); }, 15000);
   document.addEventListener('visibilitychange', wake);
@@ -666,6 +730,9 @@ function applyViewSettings() {
   $('#setOpacityVal').textContent = opacity + '%';
   $('#setLabel').value = cur.labelSize;
   $('#setLabelVal').textContent = cur.labelSize;
+  $('#setMode').value = cur.labelMode;
+  $('#setPic').value = cur.picSize;
+  $('#setPicVal').textContent = cur.picSize;
 }
 function renderMap() {
   renderMapTabs();
@@ -716,15 +783,50 @@ function markerGroup(c, p) {
   const lg = elt('g', { class: 'lbl' + (done ? ' done' : ''), 'data-cid': c.id, 'data-kind': 'label' });
   const line = elt('line', { x1: p.x, y1: p.y, x2: p.x, y2: p.y });
   const bg = elt('rect', { class: 'lblbg', stroke: catOf(c).color, rx: 6 });
-  let label = c.name + (c.category === 'errand' && c.requester ? `(${c.requester})` : '');
+  let extra = c.category === 'errand' && c.requester ? `(${c.requester})` : '';
   if (state.all) {
     const g = [...groupName(c.group_id)];
-    label += `〔${g.length > 8 ? g.slice(0, 7).join('') + '…' : g.join('')}〕`;
+    extra += `〔${g.length > 8 ? g.slice(0, 7).join('') + '…' : g.join('')}〕`;
   }
-  const txt = elt('text', { x: 0, y: 0 }, label);
-  lg.appendChild(line); lg.appendChild(bg); lg.appendChild(txt);
+  const txt = elt('text', { x: 0, y: 0 }, c.name + extra);
+  lg.append(line, bg, txt);
+  const pic = cur.labelMode !== 'text' && pics.get(c.image);
+  if (pic) {
+    lg.classList.add('haspic');
+    lg.append(pic.el, elt('title', {}, c.name + extra));
+  }
   g.appendChild(lg);
-  return { c, p, g, line, bg, txt };
+  return { c, p, g, line, bg, txt, pic, extra };
+}
+// ラベルの大きさを測る。画像が無ければ文字の範囲そのもの。
+// 画像があるときも中心は文字だけのときと同じにし、手で動かした位置が切り替えでずれないようにする
+function measureLabel(l) {
+  const t = l.txt.getBBox();
+  l.bb = t;
+  if (!l.pic) return;
+  const k = cur.picSize / Math.max(l.pic.w, l.pic.h);
+  l.pw = l.pic.w * k;
+  l.ph = l.pic.h * k;
+  // 画像だけのときも、依頼者とグループは分かるように小さく添える
+  l.cap = t;
+  if (cur.labelMode === 'pic') {
+    l.txt.textContent = l.extra;
+    l.txt.style.fontSize = cur.labelSize * 0.6 + 'px';
+    l.cap = l.extra ? l.txt.getBBox() : null;
+  }
+  const width = Math.max(l.pw, l.cap ? l.cap.width : 0), height = l.ph + (l.cap ? l.cap.height + 2 : 0);
+  l.bb = { x: t.x + (t.width - width) / 2, y: t.y + (t.height - height) / 2, width, height };
+}
+function placeLabel({ c, p, box, bb, txt, pic, pw, ph, cap }) {
+  const [dx, dy] = labelOffset(c);
+  let x = p.x + dx, y = p.y + dy;
+  if (pic) {
+    const cx = box.x + box.w / 2, top = box.y + PAD_Y;
+    for (const [k, v] of Object.entries({ x: cx - pw / 2, y: top, width: pw, height: ph })) pic.el.setAttribute(k, v);
+    if (cap) { x = cx - cap.width / 2 - cap.x; y = top + ph + 2 - cap.y; }
+  }
+  txt.setAttribute('x', x);
+  txt.setAttribute('y', y);
 }
 
 function renderOverlay() {
@@ -743,12 +845,11 @@ function renderOverlay() {
   }
   // 文字の実寸を測ってから、重ならない位置を決める
   labelBB = new Map();
-  for (const l of labels) labelBB.set(l.c.id, l.bb = l.txt.getBBox());
+  for (const l of labels) { measureLabel(l); labelBB.set(l.c.id, l.bb); }
   layoutLabels(labels, viewDim(dim));
-  for (const { c, p, box, end, line, bg, txt } of labels) {
-    const [dx, dy] = labelOffset(c);
-    txt.setAttribute('x', p.x + dx);
-    txt.setAttribute('y', p.y + dy);
+  for (const l of labels) {
+    const { box, end, line, bg } = l;
+    placeLabel(l);
     line.setAttribute('x2', end.x);
     line.setAttribute('y2', end.y);
     bg.setAttribute('x', box.x);
@@ -1138,6 +1239,7 @@ function openPanel(c) {
   const link = safeURL(c && c.url);
   $('#urlOpen').hidden = !link;
   $('#urlOpen').href = link || '#';
+  setNewImage(undefined);
   setCatPick(c ? c.category : 'want');
   const mode = c ? c.memo_mode : 'items';
   form.querySelectorAll('[name=memo_mode]').forEach((r) => { r.checked = r.value === mode; });
@@ -1160,11 +1262,12 @@ function startAdd() {
   renderOverlay();
 }
 function confirmDiscard(what) {
-  const dirty = !panel.hidden && JSON.stringify(collectForm()) !== cleanForm;
+  const dirty = !panel.hidden && (newImage !== undefined || JSON.stringify(collectForm()) !== cleanForm);
   return !dirty || confirm(`保存していない入力があります。破棄して${what}か?`);
 }
 function closePanel() {
   panel.hidden = true;
+  setNewImage(undefined);
   editing = null;
   if (cur.sel) { cur.sel = null; renderOverlay(); }
 }
@@ -1271,8 +1374,8 @@ form.addEventListener('submit', async (e) => {
   e.preventDefault();
   if (submitBtn.disabled) return;
   const data = collectForm();
-  const target = editing;
-  let saved;
+  const target = editing, pic = newImage;
+  let saved, picFailed = false;
   submitBtn.disabled = true;
   try {
     if (target) {
@@ -1285,17 +1388,30 @@ form.addEventListener('submit', async (e) => {
     } else {
       saved = await api('POST', '/api/circles', data, { group: writeTarget($('#addGroup')) });
     }
+    if (pic || (pic === null && saved.image)) {
+      const url = `/api/circles/${saved.id}/image`;
+      try {
+        saved = await (pic ? api('PUT', url, pic.blob, { timeout: 60000 }) : api('DELETE', url));
+      } catch (err) {
+        picFailed = true; // ほかの内容は保存できている。画像は残し、もう一度「保存」を押せば送れる
+      }
+    }
   } catch (err) {
     return; // 入力内容は残し、もう一度保存できるようにする
   } finally {
     submitBtn.disabled = false;
   }
   replaceCircle(saved);
+  loadPics();
   // 保存中に閉じた/別のサークルを開いた場合はパネルに触らない
   if (!panel.hidden && (editing && editing.id) === (target && target.id)) {
     cur.sel = saved.id;
-    if (target) {
+    if (target || picFailed) {
       openPanel(state.circles.find((c) => c.id === saved.id));
+      if (picFailed) {
+        setNewImage(pic);
+        toast('画像だけ保存できませんでした。もう一度「保存」を押してください');
+      }
     } else {
       // 続けて入力できるよう、日と館(東西南など)だけを残して新規フォームに戻す
       openPanel(null);
@@ -1310,6 +1426,74 @@ form.addEventListener('submit', async (e) => {
   }
   renderAll();
 });
+
+/* ---- 画像の登録 ----
+ * 選んだ画像は縮小して持っておき、「保存」で送る。 */
+const PIC_MAX = 800; // 長い辺(px)
+let newImage; // undefined: 変えない / null: 外す / { blob, src }: 差し替える
+let picSeq = 0; // 縮小している間に、別のサークルを開いたかの判定用
+function setNewImage(v) {
+  if (newImage && newImage !== v) URL.revokeObjectURL(newImage.src);
+  picSeq++;
+  newImage = v && { blob: v.blob, src: URL.createObjectURL(v.blob) };
+  const saved = editing && editing.image, loaded = pics.get(saved);
+  const src = newImage ? newImage.src : newImage === null || !saved ? '' : loaded ? loaded.src : picURL(saved);
+  $('#picPreview').hidden = $('#picRemove').hidden = !src;
+  if (src) $('#picPreview').src = src; else $('#picPreview').removeAttribute('src');
+  $('#picNote').hidden = newImage === undefined;
+}
+async function usePicture(file) {
+  const seq = ++picSeq, src = URL.createObjectURL(file);
+  try {
+    const img = new Image();
+    img.src = src;
+    await img.decode();
+    const k = Math.min(1, PIC_MAX / Math.max(img.naturalWidth, img.naturalHeight));
+    const canvas = document.createElement('canvas');
+    canvas.width = Math.max(1, Math.round(img.naturalWidth * k));
+    canvas.height = Math.max(1, Math.round(img.naturalHeight * k));
+    const ctx = canvas.getContext('2d');
+    ctx.fillStyle = '#fff'; // JPEG にすると透明な所が黒くなるため
+    ctx.fillRect(0, 0, canvas.width, canvas.height);
+    ctx.imageSmoothingQuality = 'high';
+    ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
+    const blob = await new Promise((r) => canvas.toBlob(r, 'image/jpeg', 0.9));
+    if (!blob) throw new Error('変換に失敗');
+    if (seq === picSeq && !panel.hidden) setNewImage({ blob });
+  } catch (e) {
+    toast('画像として読み込めませんでした。JPEG か PNG で試してください');
+  } finally {
+    URL.revokeObjectURL(src);
+  }
+}
+$('#picFile').onchange = (e) => {
+  const [file] = e.target.files;
+  if (file) usePicture(file);
+  e.target.value = ''; // 同じファイルをもう一度選べるように
+};
+$('#picBrowse').onclick = () => $('#picFile').click();
+$('#picPaste').onclick = async () => {
+  if (!navigator.clipboard || !navigator.clipboard.read) {
+    toast('このブラウザではボタンから貼り付けられません。Ctrl+V(Mac は ⌘V)を使ってください');
+    return;
+  }
+  try {
+    for (const item of await navigator.clipboard.read()) {
+      const type = item.types.find((t) => t.startsWith('image/'));
+      if (type) { await usePicture(await item.getType(type)); return; }
+    }
+    toast('コピーした画像がありません。画像そのものをコピーしてから押してください');
+  } catch (e) {
+    toast(e.name === 'NotAllowedError' ? '貼り付けが許可されませんでした' : 'コピーした画像を読み取れませんでした');
+  }
+};
+// パネルを開いている間は、Ctrl+V でも貼り付けられる。文字の貼り付けは邪魔しない
+document.addEventListener('paste', (e) => {
+  if (panel.hidden || document.querySelector('dialog[open]') || e.clipboardData.types.includes('text/plain')) return;
+  const file = [...e.clipboardData.files].find((f) => f.type.startsWith('image/'));
+  if (file) { e.preventDefault(); usePicture(file); }
+});
+$('#picRemove').onclick = () => setNewImage(editing && editing.image ? null : undefined);
 
 $('#resetPosBtn').onclick = async () => {
   if (!editing) return;
@@ -1490,7 +1674,7 @@ $('#miLogout').onclick = async () => {
   pending = {};
   savePending();
   forgetSnapshot();
-  if ('caches' in window) await Promise.all(['comap-shell', 'comap-maps'].map((k) => caches.delete(k)));
+  if ('caches' in window) await Promise.all(['comap-shell', 'comap-maps', PIC_CACHE].map((k) => caches.delete(k)));
   location.href = '/login';
 };
 $('#miPosEdit').onclick = () => {
@@ -1510,7 +1694,7 @@ $('#viewClose').onclick = () => { $('#viewSettings').hidden = true; };
 function changeView(settings) {
   Object.assign(cur, settings);
   applyViewSettings();
-  if ('labelSize' in settings) renderOverlay();
+  if ('labelSize' in settings || 'picSize' in settings || 'labelMode' in settings) renderOverlay();
   savePrefs();
 }
 $('#rotateBtn').onclick = () => {
@@ -1537,6 +1721,8 @@ $('#setRaster').onchange = async (e) => {
 };
 $('#setOpacity').addEventListener('input', (e) => changeView({ [opacityKey()]: Number(e.target.value) }));
 $('#setLabel').addEventListener('input', (e) => changeView({ labelSize: Number(e.target.value) }));
+$('#setPic').addEventListener('input', (e) => changeView({ picSize: Number(e.target.value) }));
+$('#setMode').onchange = (e) => changeView({ labelMode: e.target.value });
 $('#viewReset').onclick = () => changeView({ ...VIEW_DEFAULTS });
 $('#mapMsg').onclick = () => { if (mapImages[cur.map]) { loadMap(cur.map); renderMap(); } };
 $('#miCalib').onclick = () => {
@@ -1698,6 +1884,7 @@ async function switchGroup(id) {
   }
   renderAll();
   savePrefs();
+  loadPics();
 }
 $('#miGroup').onclick = openGroupDlg;
 $('#groupClose').onclick = () => groupDlg.close();
@@ -1789,6 +1976,7 @@ const exportCSS = () => `
   .lbl.done text{fill:#718096;text-decoration:line-through}
   .lbl line{stroke:#1a202c;stroke-width:2.5}
   .lbl .lblbg{fill:#ffffffcc;stroke-width:1.5}
+  .lbl.haspic .lblbg{fill:#fff;stroke-width:5}
   .donemark{font-family:sans-serif;font-size:30px}
 `;
 // PNG に入れる範囲。地図の外に動かしたラベルがあれば、その分だけ広げる
@@ -1828,6 +2016,11 @@ $('#miExport').onclick = async () => {
   }
   const clone = overlayG.cloneNode(true);
   clone.querySelectorAll('.sel').forEach((el) => el.classList.remove('sel'));
+  // 画像は後から canvas に直接描く(SVG に埋め込むと、iPhone で抜けることがある)
+  const drawn = [...overlayG.querySelectorAll('.pic')].map((el) => ({
+    el, box: ['x', 'y', 'width', 'height'].map((k) => Number(el.getAttribute(k))), done: !!el.closest('.done'),
+  }));
+  clone.querySelectorAll('.pic').forEach((el) => el.remove());
   const svgStr = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="${v.x} ${v.y} ${v.w} ${v.h}" width="${v.w}" height="${v.h}">` +
     `<style>${exportCSS()}</style>` + (showVector() ? new XMLSerializer().serializeToString(vectorMap(cur.map, dim)) : '') + new XMLSerializer().serializeToString(clone) + '</svg>';
   const url = URL.createObjectURL(new Blob([svgStr], { type: 'image/svg+xml' }));
@@ -1838,6 +2031,13 @@ $('#miExport').onclick = async () => {
     i.src = url;
   });
   URL.revokeObjectURL(url);
+  for (const { el, box, done } of drawn) {
+    const pic = [...pics.values()].find((p) => p.el === el);
+    if (!pic) continue;
+    ctx.globalAlpha = done ? 0.4 : 1;
+    ctx.drawImage(pic.img, ...box);
+  }
+  ctx.globalAlpha = 1;
   const mapLabel = (state.maps.find((m) => m.id === cur.map) || {}).label || cur.map;
   ctx.font = 'bold 44px sans-serif';
   ctx.fillStyle = '#1a202c';
@@ -1867,6 +2067,7 @@ function renderAll() {
 async function refresh() {
   await loadState();
   renderAll();
+  loadPics();
 }
 
 (async function init() {
@@ -1899,6 +2100,7 @@ async function refresh() {
   $('#importText').placeholder = `1\t${state.event.example}\tサンプルサークル\t絶対\t\t新刊`;
   renderAll();
   loadAllMaps();
+  loadPics();
   startSync();
   if (!state.group && !state.all) openGroupDlg();
   sync(); // 前回送れなかった購入チェックがあれば送る
