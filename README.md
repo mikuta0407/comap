@@ -31,7 +31,7 @@ COMAP_ADMIN=自分の名前 COMAP_PASSWORD=パスワード ./comap -addr 127.0.0
 ```
 
 データは `data/` に置かれる(`comap.db` と `maps/`)。
-サークルに登録した画像は、Docker では `images/`(`COMAP_IMAGES_DIR` で変更可)、直接動かすときは `data/images/`(`-images` で変更可)に置かれる。
+サークルに登録した画像は、Docker では `images/`(`COMAP_IMAGES_DIR` で変更可)、直接動かすときは `data/images/`(`-images` で変更可)に置かれる。どちらも、その下がイベントごとに分かれる。
 
 ### 公開する場合
 
@@ -184,6 +184,15 @@ docker compose exec comap comap -data /data -export-blocks > blocks.json
 ```
 
 `events/<ID>/` に両方を置いてビルドすれば、C109 と同じように同梱できる。
+
+### 終わったイベントの画像を消す
+
+容量を空けたいときは、終わったイベントの画像をディレクトリごと消してよい。サークルや購入の記録は残り、ラベルはサークル名に戻る。
+
+```sh
+docker compose exec comap du -sh /images/*
+docker compose exec comap rm -r /images/c109
+```
 
 ### 地図の画像から座標を作る
 

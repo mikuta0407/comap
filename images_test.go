@@ -6,6 +6,7 @@ import (
 	"image"
 	"image/png"
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 )
@@ -84,5 +85,42 @@ func TestCircleImage(t *testing.T) {
 	a.do("DELETE", url, "")
 	if files() != 0 {
 		t.Error("サークルを消しても画像が残る")
+	}
+}
+
+func TestImagesByEvent(t *testing.T) {
+	a := newTestApp(t)
+	root := t.TempDir()
+	c, old := a.seed(), a.seed()
+	const pic, oldPic = "11111111111111111111111111111111.png", "22222222222222222222222222222222.jpeg"
+	for name, sql := range map[string]string{pic: `UPDATE circles SET image=? WHERE id=?`, oldPic: `UPDATE circles SET image=?,event_id='c108' WHERE id=?`} {
+		id := c.ID
+		if name == oldPic {
+			id = old.ID
+		}
+		if _, err := a.s.db.Exec(sql, name, id); err != nil {
+			t.Fatal(err)
+		}
+		os.WriteFile(filepath.Join(root, name), []byte(pngOf(5, 5)), 0o644) // 分ける前の置き方
+	}
+	for range 2 { // 2回目は何もしない
+		if err := a.s.db.moveImages(root); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if !fileExists(filepath.Join(root, "c109", pic)) || !fileExists(filepath.Join(root, "c108", oldPic)) || fileExists(filepath.Join(root, pic)) {
+		t.Fatal("画像がイベントごとに移っていない")
+	}
+	a.s.imageDir = filepath.Join(root, "c109")
+	if a.do("GET", "/images/"+pic, "").Code != 200 {
+		t.Error("移した画像が見られない")
+	}
+	// ディレクトリごと消しても、サークルは残り、また登録できる
+	os.RemoveAll(a.s.imageDir)
+	if a.do("GET", "/images/"+pic, "").Code != 404 {
+		t.Error("消した画像が 404 にならない")
+	}
+	if got := a.circle("PUT", fmt.Sprintf("/api/circles/%d/image", c.ID), pngOf(5, 5)); got.Name != "T" || a.do("GET", "/images/"+got.Image, "").Code != 200 {
+		t.Error("消した後に登録できない")
 	}
 }

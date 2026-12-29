@@ -1442,6 +1442,7 @@ function setNewImage(v) {
   if (src) $('#picPreview').src = src; else $('#picPreview').removeAttribute('src');
   $('#picNote').hidden = newImage === undefined;
 }
+$('#picPreview').onerror = () => { $('#picPreview').hidden = true; }; // サーバーで消された画像
 async function usePicture(file) {
   const seq = ++picSeq, src = URL.createObjectURL(file);
   try {

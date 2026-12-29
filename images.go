@@ -17,7 +17,8 @@ import (
 	"regexp"
 )
 
-// サークルの画像(サークルカットなど)。ファイルは imageDir に、DB にはファイル名だけを置く。
+// サークルの画像(サークルカットなど)。ファイルは images/<イベントID>/ に、DB にはファイル名だけを置く。
+// 容量のため、終わったイベントの画像はディレクトリごと消してよい(サークル名の表示に戻る)。
 // 縮小は画面側で行う。ファイル名は登録のたびに変えるので、画面側は同じ名前の画像を取り直さなくてよい。
 const (
 	maxImageBytes = 4 << 20
@@ -49,6 +50,7 @@ func (s *Server) apiPutImage(w http.ResponseWriter, r *http.Request) {
 	rand.Read(key)
 	name := hex.EncodeToString(key) + "." + format
 	path := filepath.Join(s.imageDir, name)
+	os.MkdirAll(s.imageDir, 0o755) // 動いている間に消されたとき用
 	if err := os.WriteFile(path, body, 0o644); err != nil {
 		os.Remove(path)
 		log.Printf("画像を保存できません: %v", err)
@@ -128,4 +130,30 @@ func (db *DB) setImage(uid, id int64, name string) (*Circle, string, error) {
 	}
 	c.Image = name
 	return c, old, tx.Commit()
+}
+
+// moveImages は、イベントで分ける前に images/ の直下へ置いた画像を <ID>/ に移す
+func (db *DB) moveImages(root string) error {
+	rows, err := db.Query(`SELECT event_id,image FROM circles WHERE image<>''`)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var id, name string
+		if err := rows.Scan(&id, &name); err != nil {
+			return err
+		}
+		old := filepath.Join(root, name)
+		if !imageNameRe.MatchString(name) || !idRe.MatchString(id) || !fileExists(old) {
+			continue
+		}
+		if err := os.MkdirAll(filepath.Join(root, id), 0o755); err != nil {
+			return err
+		}
+		if err := os.Rename(old, filepath.Join(root, id, name)); err != nil {
+			return err
+		}
+	}
+	return rows.Err()
 }

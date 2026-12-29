@@ -25,7 +25,7 @@ type Server struct {
 	db       *DB
 	ev       *Event
 	dataDir  string
-	imageDir string
+	imageDir string // このイベントの画像
 	logins   loginLimiter
 }
 
@@ -40,6 +40,9 @@ func main() {
 	fetch := flag.Bool("fetch-maps", true, "download missing map images from the event's source URLs")
 	export := flag.Bool("export-blocks", false, "print the event's block rectangles as blocks.json and exit")
 	flag.Parse()
+	if *imageDir == "" {
+		*imageDir = filepath.Join(*dataDir, "images")
+	}
 
 	ev, err := loadEvent(*dataDir, *eventID)
 	if err != nil {
@@ -85,14 +88,15 @@ func main() {
 		go fetchMaps(context.Background(), ev, mapDir)
 	}
 
-	if *imageDir == "" {
-		*imageDir = filepath.Join(*dataDir, "images")
+	if err := db.moveImages(*imageDir); err != nil {
+		log.Fatal(err)
 	}
-	if err := os.MkdirAll(*imageDir, 0o755); err != nil {
+	eventImages := filepath.Join(*imageDir, ev.ID)
+	if err := os.MkdirAll(eventImages, 0o755); err != nil {
 		log.Fatal(err)
 	}
 
-	s := &Server{db: db, ev: ev, dataDir: *dataDir, imageDir: *imageDir}
+	s := &Server{db: db, ev: ev, dataDir: *dataDir, imageDir: eventImages}
 	log.Printf("comap listening on %s (event: %s, data: %s)", *addr, ev.Name, *dataDir)
 	log.Fatal(http.ListenAndServe(*addr, s.routes()))
 }
