@@ -245,9 +245,22 @@ func TestImportOnlineCategory(t *testing.T) {
 	if len(cs) != 3 {
 		t.Fatalf("%d件", len(cs))
 	}
+	want := map[string]string{"A": "online", "B": "online", "C": "dl"}
 	for _, c := range cs {
-		if c.Category != "online" {
+		if c.Category != want[c.Name] {
 			t.Errorf("%s: %s", c.Name, c.Category)
+		}
+	}
+}
+
+func TestSoldOut(t *testing.T) {
+	a := newTestApp(t)
+	a.do("POST", "/api/circles", `{"name":"A","area":"東","block":"ア","num":1}`)
+	for _, c := range [][2]string{{"soldout", "soldout"}, {"done", "done"}, {"zzz", "auto"}} {
+		cs, _ := a.s.db.listCircles(1)
+		a.do("PATCH", fmt.Sprintf("/api/circles/%d", cs[0].ID), `{"done_override":"`+c[0]+`"}`)
+		if cs, _ = a.s.db.listCircles(1); cs[0].DoneOverride != c[1] {
+			t.Errorf("%s: %s", c[0], cs[0].DoneOverride)
 		}
 	}
 }

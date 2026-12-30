@@ -10,13 +10,14 @@ const CATS = {
   maybe:  { label: 'もしあれば', color: '#fbc02d', fg: '#4a3b00' },
   skip:   { label: '見送り',   color: '#90a4ae', fg: '#fff' },
   errand: { label: 'お使い',   color: '#8e24aa', fg: '#fff' },
-  online: { label: '通販・DLあり', color: '#00897b', fg: '#fff' }, // 会場で買わないので地図には出さない
+  online: { label: '通販',     color: '#00897b', fg: '#fff' }, // 分ける前の「通販・DLあり」もこのキー
+  dl:     { label: 'DL',       color: '#1e88e5', fg: '#fff' },
 };
 function catOf(c) { return CATS[c.category] || CATS.want; }
-// 会場で買わないもの(通販・DLあり、見送り)は、リストにだけ出す
-function onMap(c) { return c.category !== 'online' && c.category !== 'skip'; }
+// 会場で買わないものは、リストにだけ出す
+function onMap(c) { return !['online', 'dl', 'skip'].includes(c.category); }
 const CAT_KEYS = Object.keys(CATS);
-const CAT_ORDER = { must: 0, errand: 1, want: 2, maybe: 3, online: 4, skip: 5 };
+const CAT_ORDER = { must: 0, errand: 1, want: 2, maybe: 3, online: 4, dl: 5, skip: 6 };
 
 let state = { me: {}, groups: [], group: null, event: {}, maps: [], areas: [], circles: [], blocks: [], days: [] };
 let mapImages = {}; // map_id -> {img, w, h, ok}
@@ -247,14 +248,18 @@ function placementOnMap(c) {
   return { map: b.map_id, x: (b.x + fx * b.w) * dim.w, y: (b.y + fy * b.h) * dim.h, ...cellSize(b, dim, c) };
 }
 
+function soldOut(c) { return c.done_override === 'soldout'; }
+// もう行かなくてよいか(買い終えた、または完売)
+function circleClosed(c) { return soldOut(c) || circleDone(c); }
 function circleDone(c) {
+  if (soldOut(c)) return false;
   if (c.done_override === 'done') return true;
   if (c.done_override === 'undone') return false;
   return c.memo_mode === 'items' && c.items.length > 0 && c.items.every((it) => it.purchased);
 }
 function circleVisible(c) {
   if (!cur.cats.has(c.category)) return false;
-  if (cur.hideDone && circleDone(c)) return false;
+  if (cur.hideDone && circleClosed(c)) return false;
   if (cur.requester) {
     const r = cur.requester;
     if (c.requester !== r && !c.items.some((it) => it.requester === r)) return false;
@@ -766,7 +771,7 @@ function renderMap() {
 }
 
 function markerGroup(c, p) {
-  const done = circleDone(c);
+  const done = circleClosed(c), sold = soldOut(c);
   const g = elt('g', { 'data-cid': c.id });
   const rect = elt('rect', {
     x: p.x - p.cw / 2, y: p.y - p.ch / 2, width: p.cw, height: p.ch, rx: 3,
@@ -777,7 +782,7 @@ function markerGroup(c, p) {
   g.appendChild(rect);
   if (done) {
     const size = Math.min(p.cw, p.ch) < 16 ? 18 : 30; // 机半分のマーカーでは小さくする
-    g.appendChild(elt('text', { x: p.x, y: p.y + size / 3, 'text-anchor': 'middle', class: 'donemark', style: `font-size:${size}px`, fill: '#1b5e20' }, '✓'));
+    g.appendChild(elt('text', { x: p.x, y: p.y + size / 3, 'text-anchor': 'middle', class: 'donemark', style: `font-size:${size}px`, fill: sold ? '#b71c1c' : '#1b5e20' }, sold ? '✕' : '✓'));
   }
   // ラベル(位置は renderOverlay で決める)
   const lg = elt('g', { class: 'lbl' + (done ? ' done' : ''), 'data-cid': c.id, 'data-kind': 'label' });
@@ -1568,9 +1573,10 @@ function renderList() {
   let html = `<table class="ls"><thead><tr>
     <th>✓</th>${cur.allDays ? '<th>日</th>' : ''}<th>スペース</th><th>サークル</th><th>品目 / メモ</th><th style="text-align:right">小計</th><th></th>
   </tr></thead><tbody>`;
-  let total = 0, bought = 0, hasSkip = false;
+  let total = 0, bought = 0;
+  const excluded = new Set(); // 予算から外したものの種類
   for (const c of cs) {
-    const done = circleDone(c);
+    const done = circleDone(c), sold = soldOut(c);
     let sub = 0, subBought = 0;
     let cellHTML = '';
     if (c.memo_mode === 'items') {
@@ -1589,26 +1595,26 @@ function renderList() {
     } else {
       cellHTML = `<span class="note-txt">${esc(c.note) || '(メモなし)'}</span>`;
     }
-    // 見送りと通販・DLは当日の予算に含めない(購入済みにした分だけ数える)
-    const skipped = c.category === 'skip' || c.category === 'online';
-    if (skipped && sub > subBought) hasSkip = true;
+    // 会場で買わないものと完売は、当日の予算に含めない(購入済みにした分だけ数える)
+    const skipped = sold || !onMap(c);
+    if (skipped && sub > subBought) excluded.add(sold ? '完売' : catOf(c).label);
     total += skipped ? subBought : sub;
     bought += subBought;
-    html += `<tr class="circle-row${done ? ' done' : ''}" data-cid="${c.id}">
+    html += `<tr class="circle-row${done || sold ? ' done' : ''}" data-cid="${c.id}">
       <td class="c-chk"><input type="checkbox" class="cdone" data-cid="${c.id}" ${done ? 'checked' : ''} title="購入完了"></td>
       ${cur.allDays ? `<td class="c-day">${c.day}日目</td>` : ''}
       <td class="sp">${esc(spaceStr(c))}</td>
-      <td class="c-name"><span class="catdot" style="background:${catOf(c).color}"></span>${esc(c.name)}${state.all ? ` <span class="grp-badge">${esc(groupName(c.group_id))}</span>` : ''}${c.requester ? ` <span class="req-badge">${esc(c.requester)}</span>` : ''}</td>
+      <td class="c-name"><span class="catdot" style="background:${catOf(c).color}"></span>${sold ? '<span class="sold-badge">完売</span> ' : ''}${esc(c.name)}${state.all ? ` <span class="grp-badge">${esc(groupName(c.group_id))}</span>` : ''}${c.requester ? ` <span class="req-badge">${esc(c.requester)}</span>` : ''}</td>
       <td class="c-items">${cellHTML}</td>
       <td class="c-sub" style="text-align:right;white-space:nowrap">${sub ? '¥' + sub.toLocaleString() : ''}</td>
-      <td class="c-map">${safeURL(c.url) ? `<a class="linkbtn" href="${esc(c.url)}" target="_blank" rel="noopener noreferrer" title="${esc(c.url)}">URL ↗</a>` : ''}${onMap(c) ? `<button class="jumpbtn" data-cid="${c.id}">地図</button>` : ''}</td>
+      <td class="c-map">${done ? '' : `<button class="soldbtn${sold ? ' on' : ''}" data-cid="${c.id}" aria-pressed="${sold}" title="${sold ? '完売を取り消す' : '完売にする'}">完売</button>`}${safeURL(c.url) ? `<a class="linkbtn" href="${esc(c.url)}" target="_blank" rel="noopener noreferrer" title="${esc(c.url)}">URL ↗</a>` : ''}${onMap(c) ? `<button class="jumpbtn" data-cid="${c.id}">地図</button>` : ''}</td>
     </tr>`;
   }
   html += '</tbody></table>';
   body.innerHTML = html;
   $('#totals').innerHTML =
     `<span>件数: <b>${cs.length}</b></span>` +
-    `<span>予算合計${hasSkip ? '(見送り・通販除く)' : ''}: <b>¥${total.toLocaleString()}</b></span>` +
+    `<span>予算合計${excluded.size ? `(${[...excluded].join('・')}を除く)` : ''}: <b>¥${total.toLocaleString()}</b></span>` +
     `<span>購入済み: <b>¥${bought.toLocaleString()}</b></span>` +
     `<span>残り: <b>¥${(total - bought).toLocaleString()}</b></span>`;
 }
@@ -1629,6 +1635,11 @@ $('#listBody').addEventListener('click', (e) => {
   if (!(t instanceof Element)) return;
   if (t.classList.contains('jumpbtn')) {
     jumpToCircle(Number(t.dataset.cid));
+    return;
+  }
+  if (t.classList.contains('soldbtn')) {
+    const c = state.circles.find((x) => x.id === Number(t.dataset.cid));
+    if (c) queueChange(`circle:${c.id}`, { done_override: soldOut(c) ? 'auto' : 'soldout' });
     return;
   }
   if (t instanceof HTMLInputElement || t.closest('input,button,a')) return;
@@ -1771,7 +1782,7 @@ function listCSV(cs) {
   for (const c of cs) {
     const byItem = c.memo_mode === 'items';
     for (const it of byItem && c.items.length ? c.items : [null]) {
-      const row = [c.day, spaceStr(c), c.name, catOf(c).label, c.requester, circleDone(c) ? '済' : ''];
+      const row = [c.day, spaceStr(c), c.name, catOf(c).label, c.requester, soldOut(c) ? '完売' : circleDone(c) ? '済' : ''];
       if (it) row.push(it.name, it.price, it.qty, it.price * it.qty, it.requester, it.purchased ? '済' : '');
       else row.push('', '', '', '', '', '');
       row.push(byItem ? '' : c.note, c.url);

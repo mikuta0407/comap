@@ -135,7 +135,9 @@ func (ev *Event) normalizeCircle(c *Circle) {
 	if c.MemoMode != "memo" {
 		c.MemoMode = "items"
 	}
-	if c.DoneOverride != "done" && c.DoneOverride != "undone" {
+	switch c.DoneOverride {
+	case "done", "undone", "soldout":
+	default:
 		c.DoneOverride = "auto"
 	}
 	if c.Items == nil {
@@ -308,7 +310,7 @@ func (s *Server) apiDeleteBlock(w http.ResponseWriter, r *http.Request) {
 // 日とスペースは全角でもよい。同じ日・スペース・サークル名が登録済みの行は取り込まない。
 var categoryNames = map[string]string{
 	"絶対": "must", "できれば": "want", "もしあれば": "maybe", "見送り": "skip", "お使い": "errand",
-	"通販・DLあり": "online", "通販": "online", "DL": "online", "online": "online",
+	"通販": "online", "通販・DLあり": "online", "online": "online", "DL": "dl", "dl": "dl",
 	"must": "must", "want": "want", "maybe": "maybe", "skip": "skip", "errand": "errand",
 }
 
@@ -406,7 +408,7 @@ func (s *Server) apiImport(w http.ResponseWriter, r *http.Request) {
 		} else if get(3) == "" {
 			c.Category = "want"
 		} else {
-			errs = append(errs, fmt.Sprintf("%d行目: 分類が不正です(絶対/できれば/もしあれば/見送り/お使い/通販・DLあり): %q", ln+1, get(3)))
+			errs = append(errs, fmt.Sprintf("%d行目: 分類が不正です(絶対/できれば/もしあれば/見送り/お使い/通販/DL): %q", ln+1, get(3)))
 			continue
 		}
 		c.Requester = get(4)
