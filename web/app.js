@@ -248,15 +248,22 @@ function placementOnMap(c) {
   return { map: b.map_id, x: (b.x + fx * b.w) * dim.w, y: (b.y + fy * b.h) * dim.h, ...cellSize(b, dim, c) };
 }
 
-function soldOut(c) { return c.done_override === 'soldout'; }
+// 状態は、サークルに直接付けたもの(done_override)が優先。無ければ品目から決める。
+// 品目が全部終わっていて、1つでも買えていれば完了、全部売り切れなら完売
+function soldOut(c) {
+  return c.done_override === 'soldout' || (c.done_override === 'auto' && itemsClosed(c) && !c.items.some((it) => it.purchased));
+}
 // もう行かなくてよいか(買い終えた、または完売)
 function circleClosed(c) { return soldOut(c) || circleDone(c); }
 function circleDone(c) {
   if (soldOut(c)) return false;
   if (c.done_override === 'done') return true;
   if (c.done_override === 'undone') return false;
-  return c.memo_mode === 'items' && c.items.length > 0 && c.items.every((it) => it.purchased);
+  return itemsClosed(c);
 }
+function itemsClosed(c) { return c.memo_mode === 'items' && c.items.length > 0 && c.items.every((it) => it.purchased || it.soldout); }
+// 未完了に戻すときの値。全品目が終わっているときだけ、自動で完了や完売に戻らないよう 'undone' で固定する
+function notDone(c) { return itemsClosed(c) ? 'undone' : 'auto'; }
 function circleVisible(c) {
   if (!cur.cats.has(c.category)) return false;
   if (cur.hideDone && circleClosed(c)) return false;
@@ -1267,8 +1274,9 @@ function openPanel(c) {
   setCatPick(c ? c.category : 'want');
   const mode = c ? c.memo_mode : 'items';
   form.querySelectorAll('[name=memo_mode]').forEach((r) => { r.checked = r.value === mode; });
-  form.querySelectorAll('[name=done_override]').forEach((r) => { r.checked = r.value === (c ? c.done_override : 'auto'); });
   renderItemRows(c ? c.items : []);
+  donePicked = false;
+  showDone();
   updateMemoVis();
   $('#resetPosBtn').style.display = c && (c.pos_x != null || c.label_dx != null) ? '' : 'none';
   $('#deleteBtn').style.display = c ? '' : 'none';
@@ -1329,18 +1337,18 @@ function itemRow(it = {}) {
   row.className = 'irow';
   if (it.id) row.dataset.iid = it.id;
   row.innerHTML = `
-    <input type="checkbox" class="ibought" title="購入済み">
+    <select class="ist" title="状態"><option value="">未完了</option><option value="done">完了</option><option value="soldout">完売</option></select>
     <input class="iname" placeholder="品名">
     <input class="iprice numin" type="number" min="0" placeholder="価格">
     <input class="iqty numin" type="number" min="1" value="1" title="数量">
     <input class="ireq" list="reqList" placeholder="依頼者">
     <button type="button" class="irm" title="行を削除">✕</button>`;
-  row.querySelector('.ibought').checked = !!it.purchased;
+  row.querySelector('.ist').value = it.purchased ? 'done' : it.soldout ? 'soldout' : '';
   row.querySelector('.iname').value = it.name || '';
   row.querySelector('.iprice').value = it.price || '';
   row.querySelector('.iqty').value = it.qty || 1;
   row.querySelector('.ireq').value = it.requester || '';
-  row.querySelector('.irm').onclick = () => row.remove();
+  row.querySelector('.irm').onclick = () => { row.remove(); showDone(); };
   return row;
 }
 function renderItemRows(items) {
@@ -1350,6 +1358,19 @@ function renderItemRows(items) {
 }
 $('#addItemRow').onclick = () => $('#itemRows').appendChild(itemRow());
 
+// 状態の欄。自分で選ぶまでは、品目の状態に合わせて表示を変える
+let donePicked = false;
+function showDone() {
+  if (donePicked) return;
+  const c = collectForm();
+  const now = soldOut(c) ? 'soldout' : circleDone(c) ? 'done' : 'undone';
+  form.querySelectorAll('[name=done_override]').forEach((r) => { r.checked = r.value === now; });
+}
+form.addEventListener('change', (e) => {
+  if (e.target.name === 'done_override') donePicked = true;
+  else showDone();
+});
+
 function collectForm() {
   const items = [...$('#itemRows').querySelectorAll('.irow')]
     .map((row) => ({
@@ -1357,11 +1378,12 @@ function collectForm() {
       name: row.querySelector('.iname').value.trim(),
       price: Number(row.querySelector('.iprice').value) || 0,
       qty: Number(row.querySelector('.iqty').value) || 1,
-      purchased: row.querySelector('.ibought').checked,
+      purchased: row.querySelector('.ist').value === 'done',
+      soldout: row.querySelector('.ist').value === 'soldout',
       requester: row.querySelector('.ireq').value.trim(),
     }))
     .filter((it) => it.name !== '' || it.price > 0);
-  return {
+  const data = {
     day: Number(form.day.value),
     area: form.area.value,
     block: form.block.value.trim(),
@@ -1373,9 +1395,14 @@ function collectForm() {
     memo_mode: form.querySelector('[name=memo_mode]:checked')?.value || 'items',
     note: form.note.value,
     url: form.url.value.trim(),
-    done_override: form.querySelector('[name=done_override]:checked')?.value || 'auto',
+    done_override: formBase ? formBase.done_override : 'auto',
     items,
   };
+  if (donePicked) {
+    const v = form.querySelector('[name=done_override]:checked').value;
+    data.done_override = v === 'undone' ? notDone(data) : v;
+  }
+  return data;
 }
 
 // 開いた時点から変えた項目だけを抜き出す。その間の他の人の変更(購入チェック等)を上書きしないため
@@ -1577,17 +1604,18 @@ function renderList() {
   const excluded = new Set(); // 予算から外したものの種類
   for (const c of cs) {
     const done = circleDone(c), sold = soldOut(c);
-    let sub = 0, subBought = 0;
+    let sub = 0, subBought = 0, subSold = 0;
     let cellHTML = '';
     if (c.memo_mode === 'items') {
       for (const it of c.items) {
         const amt = it.price * it.qty;
         sub += amt;
         if (it.purchased) subBought += amt;
-        cellHTML += `<div class="item-line${it.purchased ? ' bought' : ''}">
+        if (it.soldout) subSold += amt;
+        cellHTML += `<div class="item-line${it.purchased || it.soldout ? ' bought' : ''}">
           <input type="checkbox" data-cid="${c.id}" data-iid="${it.id}" ${it.purchased ? 'checked' : ''}>
           <span class="iname">${esc(it.name) || '(品名なし)'}</span>
-          ${it.requester ? `<span class="req-badge">${esc(it.requester)}</span>` : ''}
+          ${it.soldout ? '<span class="sold-badge">完売</span>' : ''}${it.requester ? `<span class="req-badge">${esc(it.requester)}</span>` : ''}
           <span class="price">¥${it.price.toLocaleString()}×${it.qty}</span>
         </div>`;
       }
@@ -1598,7 +1626,8 @@ function renderList() {
     // 会場で買わないものと完売は、当日の予算に含めない(購入済みにした分だけ数える)
     const skipped = sold || !onMap(c);
     if (skipped && sub > subBought) excluded.add(sold ? '完売' : catOf(c).label);
-    total += skipped ? subBought : sub;
+    else if (subSold) excluded.add('完売');
+    total += skipped ? subBought : sub - subSold;
     bought += subBought;
     html += `<tr class="circle-row${done || sold ? ' done' : ''}" data-cid="${c.id}">
       <td class="c-chk"><input type="checkbox" class="cdone" data-cid="${c.id}" ${done ? 'checked' : ''} title="購入完了"></td>
@@ -1607,7 +1636,7 @@ function renderList() {
       <td class="c-name"><span class="catdot" style="background:${catOf(c).color}"></span>${sold ? '<span class="sold-badge">完売</span> ' : ''}${esc(c.name)}${state.all ? ` <span class="grp-badge">${esc(groupName(c.group_id))}</span>` : ''}${c.requester ? ` <span class="req-badge">${esc(c.requester)}</span>` : ''}</td>
       <td class="c-items">${cellHTML}</td>
       <td class="c-sub" style="text-align:right;white-space:nowrap">${sub ? '¥' + sub.toLocaleString() : ''}</td>
-      <td class="c-map">${done ? '' : `<button class="soldbtn${sold ? ' on' : ''}" data-cid="${c.id}" aria-pressed="${sold}" title="${sold ? '完売を取り消す' : '完売にする'}">完売</button>`}${safeURL(c.url) ? `<a class="linkbtn" href="${esc(c.url)}" target="_blank" rel="noopener noreferrer" title="${esc(c.url)}">URL ↗</a>` : ''}${onMap(c) ? `<button class="jumpbtn" data-cid="${c.id}">地図</button>` : ''}</td>
+      <td class="c-map">${safeURL(c.url) ? `<a class="linkbtn" href="${esc(c.url)}" target="_blank" rel="noopener noreferrer" title="${esc(c.url)}">URL ↗</a>` : ''}${onMap(c) ? `<button class="jumpbtn" data-cid="${c.id}">地図</button>` : ''}</td>
     </tr>`;
   }
   html += '</tbody></table>';
@@ -1625,9 +1654,9 @@ $('#listBody').addEventListener('change', (e) => {
   const c = state.circles.find((x) => x.id === Number(t.dataset.cid));
   if (!c) return;
   if (t.classList.contains('cdone')) {
-    queueChange(`circle:${c.id}`, { done_override: t.checked ? 'done' : 'undone' });
+    queueChange(`circle:${c.id}`, { done_override: t.checked ? 'done' : notDone(c) });
   } else if (t.dataset.iid) {
-    queueChange(`item:${t.dataset.iid}`, { purchased: t.checked });
+    queueChange(`item:${t.dataset.iid}`, { purchased: t.checked, soldout: false });
   }
 });
 $('#listBody').addEventListener('click', (e) => {
@@ -1635,11 +1664,6 @@ $('#listBody').addEventListener('click', (e) => {
   if (!(t instanceof Element)) return;
   if (t.classList.contains('jumpbtn')) {
     jumpToCircle(Number(t.dataset.cid));
-    return;
-  }
-  if (t.classList.contains('soldbtn')) {
-    const c = state.circles.find((x) => x.id === Number(t.dataset.cid));
-    if (c) queueChange(`circle:${c.id}`, { done_override: soldOut(c) ? 'auto' : 'soldout' });
     return;
   }
   if (t instanceof HTMLInputElement || t.closest('input,button,a')) return;
@@ -1783,7 +1807,7 @@ function listCSV(cs) {
     const byItem = c.memo_mode === 'items';
     for (const it of byItem && c.items.length ? c.items : [null]) {
       const row = [c.day, spaceStr(c), c.name, catOf(c).label, c.requester, soldOut(c) ? '完売' : circleDone(c) ? '済' : ''];
-      if (it) row.push(it.name, it.price, it.qty, it.price * it.qty, it.requester, it.purchased ? '済' : '');
+      if (it) row.push(it.name, it.price, it.qty, it.price * it.qty, it.requester, it.purchased ? '済' : it.soldout ? '完売' : '');
       else row.push('', '', '', '', '', '');
       row.push(byItem ? '' : c.note, c.url);
       if (state.all) row.push(groupName(c.group_id));

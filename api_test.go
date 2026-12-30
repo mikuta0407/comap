@@ -265,6 +265,26 @@ func TestSoldOut(t *testing.T) {
 	}
 }
 
+func TestItemSoldOut(t *testing.T) {
+	a := newTestApp(t)
+	c := a.circle("POST", "/api/circles", `{"name":"A","area":"東","block":"ア","num":1,"items":[{"name":"x","soldout":true},{"name":"y","soldout":true,"purchased":true}]}`)
+	check := func(c *Circle, i int, bought, sold bool, what string) {
+		t.Helper()
+		if it := c.Items[i]; it.Purchased != bought || it.SoldOut != sold {
+			t.Errorf("%s: %+v", what, it)
+		}
+	}
+	check(&c, 0, false, true, "完売で登録")
+	check(&c, 1, true, false, "購入済みが優先")
+	curl, id := fmt.Sprintf("/api/circles/%d", c.ID), c.Items[0].ID
+	c = a.circle("PATCH", curl, fmt.Sprintf(`{"items":[{"id":%d,"name":"z"}],"removed_items":[]}`, id))
+	check(&c, 0, false, true, "ほかの項目だけの変更")
+	c = a.circle("PATCH", fmt.Sprintf("/api/items/%d", id), `{"purchased":true}`)
+	check(&c, 0, true, false, "購入チェックで完売は消える")
+	c = a.circle("PATCH", curl, fmt.Sprintf(`{"items":[{"id":%d,"purchased":false,"soldout":true}],"removed_items":[]}`, id))
+	check(&c, 0, false, true, "完売に変える")
+}
+
 func TestCombinedSpace(t *testing.T) {
 	a := newTestApp(t)
 	body, _ := json.Marshal(map[string]string{"text": "1\t東ア01ab\tA\n1\t東ア０２ＡＢ\tB\n1\t東ア03b\tC\n1\t東ア04\tD\n1\t東ア05ba\tE\n1\t東ア06abc\tF"})

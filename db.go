@@ -20,6 +20,7 @@ type Item struct {
 	Price     int    `json:"price"`
 	Qty       int    `json:"qty"`
 	Purchased bool   `json:"purchased"`
+	SoldOut   bool   `json:"soldout"` // 買えなかった。Purchased と同時には立たない
 	Requester string `json:"requester"`
 	Ord       int    `json:"ord"`
 }
@@ -127,6 +128,7 @@ func openDB(path string, ev *Event) (*DB, error) {
 		{"user_groups", "personal_of", "INTEGER REFERENCES users(id) ON DELETE SET NULL"},
 		{"circles", "url", "TEXT NOT NULL DEFAULT ''"},
 		{"circles", "image", "TEXT NOT NULL DEFAULT ''"},
+		{"items", "soldout", "INTEGER NOT NULL DEFAULT 0"},
 		{"users", "raster", "INTEGER NOT NULL DEFAULT 0"},
 		{"sessions", "user_id", "INTEGER REFERENCES users(id) ON DELETE CASCADE"},
 	} {
@@ -170,7 +172,7 @@ func (db *DB) listCircles(gids ...int64) ([]Circle, error) {
 	for i := range out {
 		byID[out[i].ID] = &out[i]
 	}
-	irows, err := db.Query(`SELECT id,circle_id,name,price,qty,purchased,requester,ord FROM items ORDER BY circle_id,ord,id`)
+	irows, err := db.Query(`SELECT id,circle_id,name,price,qty,purchased,soldout,requester,ord FROM items ORDER BY circle_id,ord,id`)
 	if err != nil {
 		return nil, err
 	}
@@ -178,7 +180,7 @@ func (db *DB) listCircles(gids ...int64) ([]Circle, error) {
 	for irows.Next() {
 		var it Item
 		var cid int64
-		if err := irows.Scan(&it.ID, &cid, &it.Name, &it.Price, &it.Qty, &it.Purchased, &it.Requester, &it.Ord); err != nil {
+		if err := irows.Scan(&it.ID, &cid, &it.Name, &it.Price, &it.Qty, &it.Purchased, &it.SoldOut, &it.Requester, &it.Ord); err != nil {
 			return nil, err
 		}
 		if c, ok := byID[cid]; ok {
@@ -211,14 +213,14 @@ func getCircle(tx *sql.Tx, uid, id int64) (*Circle, error) {
 	if err != nil {
 		return nil, err
 	}
-	rows, err := tx.Query(`SELECT id,name,price,qty,purchased,requester,ord FROM items WHERE circle_id=? ORDER BY ord,id`, id)
+	rows, err := tx.Query(`SELECT id,name,price,qty,purchased,soldout,requester,ord FROM items WHERE circle_id=? ORDER BY ord,id`, id)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
 	for rows.Next() {
 		var it Item
-		if err := rows.Scan(&it.ID, &it.Name, &it.Price, &it.Qty, &it.Purchased, &it.Requester, &it.Ord); err != nil {
+		if err := rows.Scan(&it.ID, &it.Name, &it.Price, &it.Qty, &it.Purchased, &it.SoldOut, &it.Requester, &it.Ord); err != nil {
 			return nil, err
 		}
 		c.Items = append(c.Items, it)
@@ -227,8 +229,9 @@ func getCircle(tx *sql.Tx, uid, id int64) (*Circle, error) {
 }
 
 func insertItem(tx *sql.Tx, circleID int64, it *Item) error {
-	res, err := tx.Exec(`INSERT INTO items(circle_id,name,price,qty,purchased,requester,ord) VALUES(?,?,?,?,?,?,?)`,
-		circleID, it.Name, it.Price, it.Qty, it.Purchased, it.Requester, it.Ord)
+	it.SoldOut = it.SoldOut && !it.Purchased
+	res, err := tx.Exec(`INSERT INTO items(circle_id,name,price,qty,purchased,soldout,requester,ord) VALUES(?,?,?,?,?,?,?,?)`,
+		circleID, it.Name, it.Price, it.Qty, it.Purchased, it.SoldOut, it.Requester, it.Ord)
 	if err != nil {
 		return err
 	}
@@ -333,8 +336,9 @@ func (db *DB) patchCircle(uid, id int64, body []byte) (*Circle, error) {
 				continue
 			}
 			kept[it.ID] = true
-			if _, err := tx.Exec(`UPDATE items SET name=?,price=?,qty=?,purchased=?,requester=?,ord=? WHERE id=?`,
-				it.Name, it.Price, it.Qty, it.Purchased, it.Requester, it.Ord, it.ID); err != nil {
+			it.SoldOut = it.SoldOut && !it.Purchased
+			if _, err := tx.Exec(`UPDATE items SET name=?,price=?,qty=?,purchased=?,soldout=?,requester=?,ord=? WHERE id=?`,
+				it.Name, it.Price, it.Qty, it.Purchased, it.SoldOut, it.Requester, it.Ord, it.ID); err != nil {
 				return nil, err
 			}
 		}
@@ -359,7 +363,7 @@ func (db *DB) patchCircle(uid, id int64, body []byte) (*Circle, error) {
 	return out, tx.Commit()
 }
 
-// setPurchased はアイテム1件の購入チェックだけを変更し、変更後のサークルを返す
+// setPurchased はアイテム1件の購入チェックだけを変更し(完売は取り消す)、変更後のサークルを返す
 func (db *DB) setPurchased(uid, itemID int64, purchased bool) (*Circle, error) {
 	tx, err := db.Begin()
 	if err != nil {
@@ -367,7 +371,7 @@ func (db *DB) setPurchased(uid, itemID int64, purchased bool) (*Circle, error) {
 	}
 	defer tx.Rollback()
 	var cid int64
-	err = tx.QueryRow(`UPDATE items SET purchased=? WHERE id=? RETURNING circle_id`, purchased, itemID).Scan(&cid)
+	err = tx.QueryRow(`UPDATE items SET purchased=?,soldout=0 WHERE id=? RETURNING circle_id`, purchased, itemID).Scan(&cid)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, errNotFound
 	}
