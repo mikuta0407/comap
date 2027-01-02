@@ -132,6 +132,7 @@ func (ev *Event) normalizeCircle(c *Circle) {
 	if c.Category == "" {
 		c.Category = "want"
 	}
+	c.Priority = min(max(c.Priority, 0), 9999)
 	if c.MemoMode != "memo" {
 		c.MemoMode = "items"
 	}
@@ -168,7 +169,7 @@ func (s *Server) apiCreateCircle(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err := s.db.createCircle(gid, &c); err != nil {
-		apiError(w, 500, err)
+		saveError(w, err)
 		return
 	}
 	writeJSON(w, 200, c)
@@ -186,7 +187,7 @@ func saveError(w http.ResponseWriter, err error) {
 		apiError(w, 410, err)
 	case errors.Is(err, errForbidden):
 		apiError(w, 403, err)
-	case errors.Is(err, errNameTaken):
+	case errors.Is(err, errNameTaken), errors.Is(err, errDuplicate):
 		apiError(w, 409, err)
 	case errors.As(err, &bad):
 		apiError(w, 400, err)

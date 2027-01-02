@@ -64,6 +64,7 @@
       <label><b id="setOpacityName">図形の濃さ</b> <span id="setOpacityVal"></span><input id="setOpacity" type="range" min="10" max="100" step="5"></label>
       <label>文字サイズ <span id="setLabelVal"></span><input id="setLabel" type="range" min="20" max="80" step="2"></label>
       <label>ラベル <select id="setMode"><option value="pic">画像だけ(無ければ文字)</option><option value="text">文字だけ</option><option value="both">文字+画像</option></select></label>
+      <label class="toggle"><input id="setPrio" type="checkbox">優先度をラベルに出す</label>
       <label>画像の大きさ <span id="setPicVal"></span><input id="setPic" type="range" min="80" max="400" step="10"></label>
       <label>開いたときの地図 <select id="setRaster"><option value="">図形だけ(標準)</option><option value="1">画像</option></select></label>
       <button id="viewReset">標準に戻す</button>
@@ -82,6 +83,7 @@
       <select id="sortSel">
         <option value="space">スペース順</option>
         <option value="cat">分類順</option>
+        <option value="prio">優先度順</option>
       </select>
       <button id="listCSVBtn" title="表示中のリストをCSVで保存">CSV</button>
       <button id="listAddBtn">＋ 追加</button>
@@ -114,6 +116,7 @@
     <label id="addGroupWrap" hidden>追加先のグループ <select id="addGroup"></select></label>
     <label>サークル名 <input name="name" required placeholder="サークル名"></label>
     <div class="catpick" id="catPick"></div>
+    <label>優先度・回る順番(小さいほど先。空欄なら無し) <input name="priority" type="number" min="1" max="9999" step="1" inputmode="numeric" class="numin"></label>
     <label>依頼者(お使い時など) <input name="requester" list="reqList" placeholder="(なし)"></label>
     <datalist id="reqList"></datalist>
     <label>URL(お品書きなど) <a id="urlOpen" target="_blank" rel="noopener noreferrer" hidden>開く ↗</a>

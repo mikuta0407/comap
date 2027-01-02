@@ -35,6 +35,7 @@ type Circle struct {
 	Side         string   `json:"side"`
 	Name         string   `json:"name"`
 	Category     string   `json:"category"`
+	Priority     int      `json:"priority"` // 小さいほど先。0 は未設定
 	Requester    string   `json:"requester"`
 	MemoMode     string   `json:"memo_mode"`
 	Note         string   `json:"note"`
@@ -128,6 +129,7 @@ func openDB(path string, ev *Event) (*DB, error) {
 		{"user_groups", "personal_of", "INTEGER REFERENCES users(id) ON DELETE SET NULL"},
 		{"circles", "url", "TEXT NOT NULL DEFAULT ''"},
 		{"circles", "image", "TEXT NOT NULL DEFAULT ''"},
+		{"circles", "priority", "INTEGER NOT NULL DEFAULT 0"},
 		{"items", "soldout", "INTEGER NOT NULL DEFAULT 0"},
 		{"users", "raster", "INTEGER NOT NULL DEFAULT 0"},
 		{"sessions", "user_id", "INTEGER REFERENCES users(id) ON DELETE CASCADE"},
@@ -151,7 +153,7 @@ func (db *DB) listCircles(gids ...int64) ([]Circle, error) {
 		return nil, err
 	}
 	rows, err := db.Query(`SELECT id,group_id,day,area,block,num,side,name,category,requester,memo_mode,note,
-		map_id,pos_x,pos_y,label_dx,label_dy,done_override,url,image FROM circles WHERE event_id=? AND group_id IN (SELECT value FROM json_each(?))
+		map_id,pos_x,pos_y,label_dx,label_dy,done_override,url,image,priority FROM circles WHERE event_id=? AND group_id IN (SELECT value FROM json_each(?))
 		ORDER BY day,area,block,num,id`, db.ev.ID, string(ids))
 	if err != nil {
 		return nil, err
@@ -163,7 +165,7 @@ func (db *DB) listCircles(gids ...int64) ([]Circle, error) {
 		var c Circle
 		if err := rows.Scan(&c.ID, &c.GroupID, &c.Day, &c.Area, &c.Block, &c.Num, &c.Side, &c.Name, &c.Category,
 			&c.Requester, &c.MemoMode, &c.Note, &c.MapID, &c.PosX, &c.PosY, &c.LabelDX, &c.LabelDY,
-			&c.DoneOverride, &c.URL, &c.Image); err != nil {
+			&c.DoneOverride, &c.URL, &c.Image, &c.Priority); err != nil {
 			return nil, err
 		}
 		c.Items = []Item{}
@@ -203,10 +205,10 @@ const canUse = `group_id IN (SELECT group_id FROM members WHERE user_id=?)`
 func getCircle(tx *sql.Tx, uid, id int64) (*Circle, error) {
 	c := Circle{Items: []Item{}}
 	err := tx.QueryRow(`SELECT id,group_id,day,area,block,num,side,name,category,requester,memo_mode,note,
-		map_id,pos_x,pos_y,label_dx,label_dy,done_override,url,image FROM circles WHERE id=? AND `+canUse, id, uid).Scan(
+		map_id,pos_x,pos_y,label_dx,label_dy,done_override,url,image,priority FROM circles WHERE id=? AND `+canUse, id, uid).Scan(
 		&c.ID, &c.GroupID, &c.Day, &c.Area, &c.Block, &c.Num, &c.Side, &c.Name, &c.Category,
 		&c.Requester, &c.MemoMode, &c.Note, &c.MapID, &c.PosX, &c.PosY, &c.LabelDX, &c.LabelDY,
-		&c.DoneOverride, &c.URL, &c.Image)
+		&c.DoneOverride, &c.URL, &c.Image, &c.Priority)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, errNotFound
 	}
@@ -239,17 +241,28 @@ func insertItem(tx *sql.Tx, circleID int64, it *Item) error {
 	return err
 }
 
+// errDuplicate: 同じサークルが登録済み
+var errDuplicate = errors.New("同じ日・スペース・名前のサークルが、もう登録されています")
+
 func (db *DB) createCircle(gid int64, c *Circle) error {
 	tx, err := db.Begin()
 	if err != nil {
 		return err
 	}
 	defer tx.Rollback()
+	var dup bool
+	if err := tx.QueryRow(`SELECT EXISTS(SELECT 1 FROM circles WHERE event_id=? AND group_id=? AND day=? AND area=? AND block=? AND num=? AND side=? AND name=?)`,
+		db.ev.ID, gid, c.Day, c.Area, c.Block, c.Num, c.Side, c.Name).Scan(&dup); err != nil {
+		return err
+	}
+	if dup {
+		return errDuplicate
+	}
 	res, err := tx.Exec(`INSERT INTO circles(day,area,block,num,side,name,category,requester,memo_mode,note,
-		map_id,pos_x,pos_y,label_dx,label_dy,done_override,url,updated_at,event_id,group_id)
-		VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+		map_id,pos_x,pos_y,label_dx,label_dy,done_override,url,updated_at,event_id,group_id,priority)
+		VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
 		c.Day, c.Area, c.Block, c.Num, c.Side, c.Name, c.Category, c.Requester, c.MemoMode, c.Note,
-		c.MapID, c.PosX, c.PosY, c.LabelDX, c.LabelDY, c.DoneOverride, c.URL, time.Now().Format(time.RFC3339), db.ev.ID, gid)
+		c.MapID, c.PosX, c.PosY, c.LabelDX, c.LabelDY, c.DoneOverride, c.URL, time.Now().Format(time.RFC3339), db.ev.ID, gid, c.Priority)
 	if err != nil {
 		return err
 	}
@@ -303,9 +316,9 @@ func (db *DB) patchCircle(uid, id int64, body []byte) (*Circle, error) {
 		return nil, badRequest{err}
 	}
 	if _, err := tx.Exec(`UPDATE circles SET day=?,area=?,block=?,num=?,side=?,name=?,category=?,requester=?,
-		memo_mode=?,note=?,map_id=?,pos_x=?,pos_y=?,label_dx=?,label_dy=?,done_override=?,url=?,updated_at=? WHERE id=?`,
+		memo_mode=?,note=?,map_id=?,pos_x=?,pos_y=?,label_dx=?,label_dy=?,done_override=?,url=?,priority=?,updated_at=? WHERE id=?`,
 		c.Day, c.Area, c.Block, c.Num, c.Side, c.Name, c.Category, c.Requester, c.MemoMode, c.Note,
-		c.MapID, c.PosX, c.PosY, c.LabelDX, c.LabelDY, c.DoneOverride, c.URL, time.Now().Format(time.RFC3339), id); err != nil {
+		c.MapID, c.PosX, c.PosY, c.LabelDX, c.LabelDY, c.DoneOverride, c.URL, c.Priority, time.Now().Format(time.RFC3339), id); err != nil {
 		return nil, err
 	}
 

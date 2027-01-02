@@ -285,6 +285,38 @@ func TestItemSoldOut(t *testing.T) {
 	check(&c, 0, false, true, "完売に変える")
 }
 
+func TestDuplicateCircle(t *testing.T) {
+	a := newTestApp(t)
+	post := func(body string, code int, what string) {
+		t.Helper()
+		if w := a.do("POST", "/api/circles", body); w.Code != code {
+			t.Errorf("%s: %d %s", what, w.Code, w.Body)
+		}
+	}
+	post(`{"day":1,"name":"A","area":"東","block":"ア","num":1,"side":"a"}`, 200, "最初")
+	post(`{"day":1,"name":"A","area":"東","block":"ア","num":1,"side":"A"}`, 409, "同じもの")
+	post(`{"day":2,"name":"A","area":"東","block":"ア","num":1,"side":"a"}`, 200, "別の日")
+	post(`{"day":1,"name":"A","area":"東","block":"ア","num":1,"side":"b"}`, 200, "別のスペース")
+	post(`{"day":1,"name":"B","area":"東","block":"ア","num":1,"side":"a"}`, 200, "別の名前")
+	if cs, _ := a.s.db.listCircles(1); len(cs) != 4 {
+		t.Errorf("%d件", len(cs))
+	}
+}
+
+func TestPriority(t *testing.T) {
+	a := newTestApp(t)
+	c := a.circle("POST", "/api/circles", `{"name":"A","area":"東","block":"ア","num":1,"priority":3}`)
+	u := fmt.Sprintf("/api/circles/%d", c.ID)
+	for _, p := range []struct {
+		body string
+		want int
+	}{{`{"note":"x"}`, 3}, {`{"priority":12}`, 12}, {`{"priority":-1}`, 0}} {
+		if got := a.circle("PATCH", u, p.body); got.Priority != p.want {
+			t.Errorf("%s: %d", p.body, got.Priority)
+		}
+	}
+}
+
 func TestCombinedSpace(t *testing.T) {
 	a := newTestApp(t)
 	body, _ := json.Marshal(map[string]string{"text": "1\t東ア01ab\tA\n1\t東ア０２ＡＢ\tB\n1\t東ア03b\tC\n1\t東ア04\tD\n1\t東ア05ba\tE\n1\t東ア06abc\tF"})

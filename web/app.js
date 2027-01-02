@@ -26,7 +26,7 @@ let cur = {
   cats: new Set(CAT_KEYS), requester: '', hideDone: false, rot: 0,
   calib: false, posEdit: false, sel: null, placing: null, allDays: false, sort: 'space',
 };
-const VIEW_DEFAULTS = { mapOpacity: 55, vectorOpacity: 100, labelSize: 36, picSize: 180, labelMode: 'pic' }; // 画像と図形の濃さ(%)、ラベルの文字と画像の大きさ、ラベルに出すもの(pic / text / both)
+const VIEW_DEFAULTS = { mapOpacity: 55, vectorOpacity: 100, labelSize: 36, picSize: 180, labelMode: 'pic', showPrio: true }; // 画像と図形の濃さ(%)、ラベルの文字と画像の大きさ、ラベルに出すもの(pic / text / both)、優先度を出すか
 Object.assign(cur, VIEW_DEFAULTS);
 let vbByMap = {}; // map_id -> viewBox
 let vb = null;
@@ -106,7 +106,7 @@ function savePrefs() {
       day: cur.day, map: cur.map, group: cur.group, view: cur.view, cats: [...cur.cats], knownCats: CAT_KEYS,
       requester: cur.requester, hideDone: cur.hideDone, allDays: cur.allDays, sort: cur.sort,
       rot: cur.rot, mapOpacity: cur.mapOpacity, vectorOpacity: cur.vectorOpacity, labelSize: cur.labelSize,
-      picSize: cur.picSize, labelMode: cur.labelMode,
+      picSize: cur.picSize, labelMode: cur.labelMode, showPrio: cur.showPrio,
     }));
   } catch (e) {}
 }
@@ -133,6 +133,7 @@ function loadPrefs() {
     if (p.labelSize >= 20 && p.labelSize <= 80) cur.labelSize = p.labelSize;
     if (p.picSize >= 80 && p.picSize <= 400) cur.picSize = p.picSize;
     if (['pic', 'text', 'both'].includes(p.labelMode)) cur.labelMode = p.labelMode;
+    if (typeof p.showPrio === 'boolean') cur.showPrio = p.showPrio;
   } catch (e) {}
 }
 
@@ -743,6 +744,7 @@ function applyViewSettings() {
   $('#setLabel').value = cur.labelSize;
   $('#setLabelVal').textContent = cur.labelSize;
   $('#setMode').value = cur.labelMode;
+  $('#setPrio').checked = cur.showPrio;
   $('#setPic').value = cur.picSize;
   $('#setPicVal').textContent = cur.picSize;
 }
@@ -792,7 +794,7 @@ function markerGroup(c, p) {
     g.appendChild(elt('text', { x: p.x, y: p.y + size / 3, 'text-anchor': 'middle', class: 'donemark', style: `font-size:${size}px`, fill: sold ? '#b71c1c' : '#1b5e20' }, sold ? '✕' : '✓'));
   }
   // ラベル(位置は renderOverlay で決める)
-  const lg = elt('g', { class: 'lbl' + (done ? ' done' : ''), 'data-cid': c.id, 'data-kind': 'label' });
+  const lg = elt('g', { class: 'lbl' + (done ? ' done' : '') + (sold ? ' sold' : ''), 'data-cid': c.id, 'data-kind': 'label' });
   const line = elt('line', { x1: p.x, y1: p.y, x2: p.x, y2: p.y });
   const bg = elt('rect', { class: 'lblbg', stroke: catOf(c).color, rx: 6 });
   let extra = c.category === 'errand' && c.requester ? `(${c.requester})` : '';
@@ -800,15 +802,16 @@ function markerGroup(c, p) {
     const g = [...groupName(c.group_id)];
     extra += `〔${g.length > 8 ? g.slice(0, 7).join('') + '…' : g.join('')}〕`;
   }
-  const txt = elt('text', { x: 0, y: 0 }, c.name + extra);
+  const prio = cur.showPrio && c.priority ? `【${c.priority}】` : '';
+  const txt = elt('text', { x: 0, y: 0 }, prio + c.name + extra);
   lg.append(line, bg, txt);
   const pic = cur.labelMode !== 'text' && pics.get(c.image);
   if (pic) {
     lg.classList.add('haspic');
-    lg.append(pic.el, elt('title', {}, c.name + extra));
+    lg.append(pic.el, elt('title', {}, prio + c.name + extra));
   }
   g.appendChild(lg);
-  return { c, p, g, line, bg, txt, pic, extra };
+  return { c, p, g, line, bg, txt, pic, extra: prio + extra };
 }
 // ラベルの大きさを測る。画像が無ければ文字の範囲そのもの。
 // 画像があるときも中心は文字だけのときと同じにし、手で動かした位置が切り替えでずれないようにする
@@ -819,7 +822,7 @@ function measureLabel(l) {
   const k = cur.picSize / Math.max(l.pic.w, l.pic.h);
   l.pw = l.pic.w * k;
   l.ph = l.pic.h * k;
-  // 画像だけのときも、依頼者とグループは分かるように小さく添える
+  // 画像だけのときも、優先度・依頼者・グループは分かるように小さく添える
   l.cap = t;
   if (cur.labelMode === 'pic') {
     l.txt.textContent = l.extra;
@@ -1043,7 +1046,9 @@ svg.addEventListener('pointerdown', (e) => {
   } else {
     // 位置編集モード以外では、マーカー上からでも地図の移動として扱う(誤操作防止)
     const hit = cur.calib ? null : (labelEl || markerEl);
-    drag = { type: 'pan', cid: hit ? Number(hit.dataset.cid) : null, sx: e.clientX, sy: e.clientY, moved: false };
+    const cid = hit ? Number(hit.dataset.cid) : null;
+    drag = { type: 'pan', cid, second: !!tap && tap.cid === cid, sx: e.clientX, sy: e.clientY, moved: false };
+    cancelTap();
     svg.classList.add('panning');
   }
 });
@@ -1108,6 +1113,29 @@ function mapPos(p, dim) {
   const q = toMap(p, dim);
   return { pos_x: q.x / dim.w, pos_y: q.y / dim.h };
 }
+// サークルの1回のタップはパネルを開き、2回なら状態を切り替える。2回目が来るかを待ってから開く
+let tap = null; // { cid, timer }
+function cancelTap() {
+  if (tap) clearTimeout(tap.timer);
+  tap = null;
+}
+function tapCircle(cid, second) {
+  cancelTap();
+  if (second) { cycleState(cid); return; }
+  tap = { cid, timer: setTimeout(() => { tap = null; selectCircle(cid); }, 300) };
+}
+// 未完了 → 完了 → 完売 → 未完了
+function cycleState(id) {
+  const find = () => state.circles.find((x) => x.id === id);
+  const c = find();
+  if (!c) return;
+  const next = soldOut(c) ? notDone(c) : circleDone(c) ? 'soldout' : 'done';
+  const reopen = !panel.hidden && editing && editing.id === id && !panelDirty();
+  queueChange(`circle:${id}`, { done_override: next });
+  if (reopen) openPanel(find());
+  const label = { done: '完了', soldout: '完売' }[next];
+  toast(`${c.name}: ${label || '未完了'}` + (label && cur.hideDone ? '(完了・完売は隠す設定なので、地図から消えます)' : ''), true);
+}
 async function pointerUp(e) {
   if (!pointers.has(e.pointerId)) return;
   pointers.delete(e.pointerId);
@@ -1121,7 +1149,7 @@ async function pointerUp(e) {
 
   if (d.type === 'pan') {
     if (d.moved) return;
-    if (d.cid) selectCircle(d.cid); else dismissPanel();
+    if (d.cid) tapCircle(d.cid, d.second); else dismissPanel();
   } else if (d.type === 'place' && !d.moved && cur.placing) {
     const id = cur.placing;
     if (await patchCircle(id, { map_id: cur.map, ...mapPos(p, dim) })) stopPlacing();
@@ -1264,6 +1292,7 @@ function openPanel(c) {
   form.num.value = c ? c.num : '';
   form.side.value = c ? (c.side || '') : 'a';
   form.name.value = c ? c.name : '';
+  form.priority.value = (c && c.priority) || '';
   form.requester.value = c ? c.requester : '';
   form.note.value = c ? c.note : '';
   form.url.value = c ? c.url : '';
@@ -1293,9 +1322,9 @@ function startAdd() {
   panel.scrollTop = 0;
   renderOverlay();
 }
+function panelDirty() { return !panel.hidden && (newImage !== undefined || JSON.stringify(collectForm()) !== cleanForm); }
 function confirmDiscard(what) {
-  const dirty = !panel.hidden && (newImage !== undefined || JSON.stringify(collectForm()) !== cleanForm);
-  return !dirty || confirm(`保存していない入力があります。破棄して${what}か?`);
+  return !panelDirty() || confirm(`保存していない入力があります。破棄して${what}か?`);
 }
 function closePanel() {
   panel.hidden = true;
@@ -1391,6 +1420,7 @@ function collectForm() {
     side: form.side.value,
     name: form.name.value.trim(),
     category: $('#catPick').dataset.value || 'want',
+    priority: parseInt(form.priority.value, 10) || 0,
     requester: form.requester.value.trim(),
     memo_mode: form.querySelector('[name=memo_mode]:checked')?.value || 'items',
     note: form.note.value,
@@ -1420,12 +1450,21 @@ function formChanges(data, base) {
   return out;
 }
 
+// 同じ名前の登録があれば確かめる。日もスペースも同じものは、サーバーが断る
+function confirmSameName(data) {
+  const gid = writeTarget($('#addGroup'));
+  const same = state.circles.filter((c) => c.group_id === gid && c.name === data.name);
+  if (!same.length || same.some((c) => ['day', 'area', 'block', 'num', 'side'].every((k) => c[k] === data[k]))) return true;
+  return confirm(`「${data.name}」は登録済みです(${same.map((c) => `${c.day}日目 ${spaceStr(c)}`).join('、')})。別に追加しますか?`);
+}
+
 const submitBtn = form.querySelector('[type=submit]');
 form.addEventListener('submit', async (e) => {
   e.preventDefault();
   if (submitBtn.disabled) return;
   const data = collectForm();
   const target = editing, pic = newImage;
+  if (!target && !confirmSameName(data)) return;
   let saved, picFailed = false;
   submitBtn.disabled = true;
   try {
@@ -1588,6 +1627,8 @@ function listCircles() {
   const spaceKey = (c) => [c.day, c.area, c.block, pad2(c.num), c.side].join('|');
   if (cur.sort === 'cat') {
     cs.sort((a, b) => (CAT_ORDER[a.category] - CAT_ORDER[b.category]) || spaceKey(a).localeCompare(spaceKey(b), 'ja'));
+  } else if (cur.sort === 'prio') {
+    cs.sort((a, b) => a.day - b.day || (a.priority || Infinity) - (b.priority || Infinity) || spaceKey(a).localeCompare(spaceKey(b), 'ja'));
   } else {
     cs.sort((a, b) => spaceKey(a).localeCompare(spaceKey(b), 'ja'));
   }
@@ -1629,11 +1670,11 @@ function renderList() {
     else if (subSold) excluded.add('完売');
     total += skipped ? subBought : sub - subSold;
     bought += subBought;
-    html += `<tr class="circle-row${done || sold ? ' done' : ''}" data-cid="${c.id}">
+    html += `<tr class="circle-row${done || sold ? ' done' : ''}${sold ? ' sold' : ''}" data-cid="${c.id}">
       <td class="c-chk"><input type="checkbox" class="cdone" data-cid="${c.id}" ${done ? 'checked' : ''} title="購入完了"></td>
       ${cur.allDays ? `<td class="c-day">${c.day}日目</td>` : ''}
       <td class="sp">${esc(spaceStr(c))}</td>
-      <td class="c-name"><span class="catdot" style="background:${catOf(c).color}"></span>${sold ? '<span class="sold-badge">完売</span> ' : ''}${esc(c.name)}${state.all ? ` <span class="grp-badge">${esc(groupName(c.group_id))}</span>` : ''}${c.requester ? ` <span class="req-badge">${esc(c.requester)}</span>` : ''}</td>
+      <td class="c-name"><span class="catdot" style="background:${catOf(c).color}"></span>${c.priority ? `<span class="prio-badge" title="優先度">${c.priority}</span> ` : ''}${sold ? '<span class="sold-badge">完売</span> ' : ''}${esc(c.name)}${state.all ? ` <span class="grp-badge">${esc(groupName(c.group_id))}</span>` : ''}${c.requester ? ` <span class="req-badge">${esc(c.requester)}</span>` : ''}</td>
       <td class="c-items">${cellHTML}</td>
       <td class="c-sub" style="text-align:right;white-space:nowrap">${sub ? '¥' + sub.toLocaleString() : ''}</td>
       <td class="c-map">${safeURL(c.url) ? `<a class="linkbtn" href="${esc(c.url)}" target="_blank" rel="noopener noreferrer" title="${esc(c.url)}">URL ↗</a>` : ''}${onMap(c) ? `<button class="jumpbtn" data-cid="${c.id}">地図</button>` : ''}</td>
@@ -1749,7 +1790,7 @@ $('#viewClose').onclick = () => { $('#viewSettings').hidden = true; };
 function changeView(settings) {
   Object.assign(cur, settings);
   applyViewSettings();
-  if ('labelSize' in settings || 'picSize' in settings || 'labelMode' in settings) renderOverlay();
+  if ('labelSize' in settings || 'picSize' in settings || 'labelMode' in settings || 'showPrio' in settings) renderOverlay();
   savePrefs();
 }
 $('#rotateBtn').onclick = () => {
@@ -1777,6 +1818,7 @@ $('#setRaster').onchange = async (e) => {
 $('#setOpacity').addEventListener('input', (e) => changeView({ [opacityKey()]: Number(e.target.value) }));
 $('#setLabel').addEventListener('input', (e) => changeView({ labelSize: Number(e.target.value) }));
 $('#setPic').addEventListener('input', (e) => changeView({ picSize: Number(e.target.value) }));
+$('#setPrio').onchange = (e) => changeView({ showPrio: e.target.checked });
 $('#setMode').onchange = (e) => changeView({ labelMode: e.target.value });
 $('#viewReset').onclick = () => changeView({ ...VIEW_DEFAULTS });
 $('#mapMsg').onclick = () => { if (mapImages[cur.map]) { loadMap(cur.map); renderMap(); } };
@@ -1801,12 +1843,12 @@ function listCSV(cs) {
     if (typeof v === 'string' && /^[=+\-@\t\r]/.test(s)) s = "'" + s; // 表計算ソフトに数式として実行させない
     return /[",\r\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
   };
-  const rows = [['日', 'スペース', 'サークル名', '分類', '依頼者', '完了', '品目', '単価', '数量', '小計', '品目の依頼者', '購入', 'メモ', 'URL']];
+  const rows = [['日', 'スペース', 'サークル名', '分類', '優先度', '依頼者', '完了', '品目', '単価', '数量', '小計', '品目の依頼者', '購入', 'メモ', 'URL']];
   if (state.all) rows[0].push('グループ');
   for (const c of cs) {
     const byItem = c.memo_mode === 'items';
     for (const it of byItem && c.items.length ? c.items : [null]) {
-      const row = [c.day, spaceStr(c), c.name, catOf(c).label, c.requester, soldOut(c) ? '完売' : circleDone(c) ? '済' : ''];
+      const row = [c.day, spaceStr(c), c.name, catOf(c).label, c.priority || '', c.requester, soldOut(c) ? '完売' : circleDone(c) ? '済' : ''];
       if (it) row.push(it.name, it.price, it.qty, it.price * it.qty, it.requester, it.purchased ? '済' : it.soldout ? '完売' : '');
       else row.push('', '', '', '', '', '');
       row.push(byItem ? '' : c.note, c.url);
@@ -2028,10 +2070,12 @@ const exportCSS = () => `
   .marker{stroke:#00000055;stroke-width:1}
   .marker.done{opacity:.45}
   .lbl text{font-family:sans-serif;font-size:${cur.labelSize}px;font-weight:700;fill:#1a202c;paint-order:stroke;stroke:#ffffff;stroke-width:6;stroke-linejoin:round}
-  .lbl.done text{fill:#718096;text-decoration:line-through}
+  .lbl.done text{fill:#4a5568;text-decoration:line-through}
   .lbl line{stroke:#1a202c;stroke-width:2.5}
   .lbl .lblbg{fill:#ffffffcc;stroke-width:1.5}
   .lbl.haspic .lblbg{fill:#fff;stroke-width:5}
+  .lbl.done .lblbg{fill:#cbd5e0e6}
+  .lbl.sold .lblbg{fill:#feb2b2e6}
   .donemark{font-family:sans-serif;font-size:30px}
 `;
 // PNG に入れる範囲。地図の外に動かしたラベルがあれば、その分だけ広げる

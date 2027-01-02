@@ -91,7 +91,8 @@ func TestCircleImage(t *testing.T) {
 func TestImagesByEvent(t *testing.T) {
 	a := newTestApp(t)
 	root := t.TempDir()
-	c, old := a.seed(), a.seed()
+	c := a.seed()
+	old := a.circle("POST", "/api/circles", `{"name":"前の回"}`)
 	const pic, oldPic = "11111111111111111111111111111111.png", "22222222222222222222222222222222.jpeg"
 	for name, sql := range map[string]string{pic: `UPDATE circles SET image=? WHERE id=?`, oldPic: `UPDATE circles SET image=?,event_id='c108' WHERE id=?`} {
 		id := c.ID
