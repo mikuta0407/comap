@@ -41,6 +41,12 @@ body{margin:0;font-family:system-ui,-apple-system,"Hiragino Sans","Noto Sans JP"
 .toggle{display:flex;align-items:center;gap:.3rem;font-size:.85rem;color:var(--sub);white-space:nowrap}
 
 #syncBar{padding:.3rem .7rem;background:#fff5f5;border-bottom:1px solid #feb2b2;color:#c53030;font-size:.8rem}
+#archiveBar{display:flex;align-items:center;gap:.6rem;flex-wrap:wrap;padding:.3rem .7rem;background:#edf2f7;border-bottom:1px solid #cbd5e0;font-size:.85rem}
+#archiveBar.open{background:#fffbea;border-color:#f6e05e}
+#archiveBar button{border:1px solid #a0aec0;background:#fff;border-radius:7px;padding:.3rem .7rem;cursor:pointer;font-size:.85rem}
+#archiveBar a{margin-left:auto;color:#2b6cb0}
+.locked :is(#addBtn,#listAddBtn,#panelAddBtn,.panel-actions,.picbtns,#addItemRow,.irm,#miImport,#miPosEdit,#miCalib){display:none!important}
+.locked :is(#catPick .chip,.uchip){cursor:default}
 #toast{position:fixed;inset:auto auto 1.2rem 50%;margin:0;border:none;transform:translateX(-50%);max-width:90vw;background:#c53030;color:#fff;padding:.6rem 1rem;border-radius:9px;font-size:.88rem;z-index:60;box-shadow:0 4px 14px rgba(0,0,0,.35)}
 #toast.ok{background:#276749}
 
@@ -138,6 +144,7 @@ table.ls tr.drop-after{box-shadow:0 3px 0 var(--accent)}
 .panel-head h2{margin:0;font-size:1.05rem}
 #panelAddBtn{margin-left:auto;margin-right:.6rem;border:none;background:var(--accent);color:#1a202c;border-radius:7px;padding:.35rem .8rem;font-weight:700;cursor:pointer}
 #panelClose{border:none;background:none;font-size:1.2rem;cursor:pointer;color:var(--sub)}
+#formLock{border:0;margin:0;padding:0;min-width:0}
 #circleForm label{display:block;margin:.5rem 0;font-size:.82rem;color:var(--sub)}
 #circleForm input,#circleForm select,#circleForm textarea{font-size:.95rem;padding:.35rem .45rem;border:1px solid var(--line);border-radius:7px;background:#fff;color:var(--ink);width:100%;margin-top:.15rem}
 #circleForm .row{display:flex;gap:.6rem}
@@ -190,7 +197,7 @@ dialog code{background:#edf2f7;padding:0 .3em;border-radius:4px}
 #groupDlg h4{margin:1rem 0 .3rem;font-size:.9rem}
 #groupDlg input,#groupDlg select{padding:.4rem .5rem;border:1px solid var(--line);border-radius:7px;font-size:.95rem;min-width:0}
 #groupDlg .linkrow input{flex:1}
-#groupDlg button:not(.dlg-head button){border:1px solid var(--line);background:#fff;border-radius:8px;padding:.4rem .8rem;cursor:pointer;font-size:.88rem;white-space:nowrap}
+:is(#groupDlg,#archiveDlg) button:not(.dlg-head button){border:1px solid var(--line);background:#fff;border-radius:8px;padding:.4rem .8rem;cursor:pointer;font-size:.88rem;white-space:nowrap}
 #groupDlg details{margin-top:1rem;font-size:.9rem}
 #groupDlg summary{cursor:pointer}
 #pwForm{display:grid;gap:.5rem;margin-top:.5rem}
@@ -247,7 +254,7 @@ dialog code{background:#edf2f7;padding:0 .3em;border-radius:4px}
 /* ---------- print ---------- */
 @media print{
   body{overflow:visible;background:#fff}
-  #topbar,#filterbar,#syncBar,#toast,#mapview,.listctl,#addBtn,#panel{display:none!important}
+  #topbar,#filterbar,#syncBar,#archiveBar,#toast,#mapview,.listctl,#addBtn,#panel{display:none!important}
   main,#listview{overflow:visible;height:auto}
   #listview{display:block!important}
   #totals{position:static;color:#000;background:#eee}

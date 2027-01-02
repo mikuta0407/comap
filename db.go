@@ -147,6 +147,9 @@ func openDB(path string, ev *Event) (*DB, error) {
 	return &DB{db, ev}, nil
 }
 
+// at は、読み書きの対象を別のイベントにしたもの(接続は共有する)
+func (db *DB) at(ev *Event) *DB { return &DB{db.DB, ev} }
+
 func (db *DB) listCircles(gids ...int64) ([]Circle, error) {
 	ids, err := json.Marshal(gids)
 	if err != nil {
@@ -279,7 +282,7 @@ func (db *DB) createCircle(gid int64, c *Circle) error {
 	return tx.Commit()
 }
 
-// patchCircle は body(JSON)に含まれる項目だけを現在の値に上書きする。
+// patchCircle は body(JSON)に含まれる項目だけを現在の値に上書きする。db は、そのサークルのイベントのもの(at)を使う。
 // 古い画面からの保存で、他の人の変更(購入チェック等)を巻き戻さないため。
 //
 // items も同様に id で突き合わせ、送られた項目だけを変更する。id なしは新規追加。
@@ -414,13 +417,13 @@ func (db *DB) setPurchased(uid, itemID int64, purchased bool) (*Circle, error) {
 	return c, tx.Commit()
 }
 
-// deleteCircle は、要らなくなった画像のファイル名も返す
-func (db *DB) deleteCircle(uid, id int64) (image string, err error) {
-	err = db.QueryRow(`DELETE FROM circles WHERE id=? AND `+canUse+` RETURNING image`, id, uid).Scan(&image)
+// deleteCircle は、要らなくなった画像の場所(イベントとファイル名)も返す
+func (db *DB) deleteCircle(uid, id int64) (event, image string, err error) {
+	err = db.QueryRow(`DELETE FROM circles WHERE id=? AND `+canUse+` RETURNING event_id,image`, id, uid).Scan(&event, &image)
 	if errors.Is(err, sql.ErrNoRows) {
-		return "", nil // 他の人が削除済み
+		return "", "", nil // 他の人が削除済み
 	}
-	return image, err
+	return event, image, err
 }
 
 func (db *DB) listBlocks() ([]BlockRect, error) {

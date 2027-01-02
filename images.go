@@ -32,7 +32,8 @@ var (
 
 func (s *Server) apiPutImage(w http.ResponseWriter, r *http.Request) {
 	uid, id := userOf(r).ID, pathID(r, "id")
-	if err := s.db.checkCircle(uid, id); err != nil { // ファイルを受け取る前に確かめる
+	evID, err := s.db.checkCircle(uid, id)
+	if err != nil { // ファイルを受け取る前に確かめる
 		saveError(w, err)
 		return
 	}
@@ -49,37 +50,43 @@ func (s *Server) apiPutImage(w http.ResponseWriter, r *http.Request) {
 	key := make([]byte, 16)
 	rand.Read(key)
 	name := hex.EncodeToString(key) + "." + format
-	path := filepath.Join(s.imageDir, name)
-	os.MkdirAll(s.imageDir, 0o755) // 動いている間に消されたとき用
+	path := filepath.Join(s.imageDir, evID, name)
+	os.MkdirAll(filepath.Dir(path), 0o755) // 動いている間に消されたとき用
 	if err := os.WriteFile(path, body, 0o644); err != nil {
 		os.Remove(path)
 		log.Printf("画像を保存できません: %v", err)
 		apiError(w, 500, errors.New("画像を保存できませんでした"))
 		return
 	}
-	s.setImage(w, uid, id, name)
+	s.setImage(w, evID, uid, id, name)
 }
 
 func (s *Server) apiDeleteImage(w http.ResponseWriter, r *http.Request) {
-	s.setImage(w, userOf(r).ID, pathID(r, "id"), "")
-}
-
-func (s *Server) setImage(w http.ResponseWriter, uid, id int64, name string) {
-	c, old, err := s.db.setImage(uid, id, name)
+	uid, id := userOf(r).ID, pathID(r, "id")
+	evID, err := s.db.checkCircle(uid, id)
 	if err != nil {
-		s.removeImage(name)
 		saveError(w, err)
 		return
 	}
-	s.removeImage(old)
+	s.setImage(w, evID, uid, id, "")
+}
+
+func (s *Server) setImage(w http.ResponseWriter, evID string, uid, id int64, name string) {
+	c, old, err := s.db.setImage(uid, id, name)
+	if err != nil {
+		s.removeImage(evID, name)
+		saveError(w, err)
+		return
+	}
+	s.removeImage(evID, old)
 	writeJSON(w, 200, c)
 }
 
-func (s *Server) removeImage(name string) {
+func (s *Server) removeImage(evID, name string) {
 	if !imageNameRe.MatchString(name) {
 		return
 	}
-	if err := os.Remove(filepath.Join(s.imageDir, name)); err != nil && !errors.Is(err, os.ErrNotExist) {
+	if err := os.Remove(filepath.Join(s.imageDir, evID, name)); err != nil && !errors.Is(err, os.ErrNotExist) {
 		log.Printf("画像を消せません: %v", err)
 	}
 }
@@ -87,15 +94,16 @@ func (s *Server) removeImage(name string) {
 // getImage は、その画像のサークルを見られる人にだけ返す
 func (s *Server) getImage(w http.ResponseWriter, r *http.Request) {
 	name := r.PathValue("name")
-	var n int
+	var evID string
 	if imageNameRe.MatchString(name) {
-		if err := s.db.QueryRow(`SELECT count(*) FROM circles WHERE image=? AND `+canUse, name, userOf(r).ID).Scan(&n); err != nil {
+		err := s.db.QueryRow(`SELECT event_id FROM circles WHERE image=? AND `+canUse, name, userOf(r).ID).Scan(&evID)
+		if err != nil && !errors.Is(err, sql.ErrNoRows) {
 			apiError(w, 500, err)
 			return
 		}
 	}
-	path := filepath.Join(s.imageDir, name)
-	if n == 0 || !fileExists(path) {
+	path := filepath.Join(s.imageDir, evID, name)
+	if evID == "" || !fileExists(path) {
 		apiError(w, 404, errNotFound)
 		return
 	}
@@ -104,13 +112,13 @@ func (s *Server) getImage(w http.ResponseWriter, r *http.Request) {
 	http.ServeFile(w, r, path)
 }
 
-func (db *DB) checkCircle(uid, id int64) error {
-	var n int
-	err := db.QueryRow(`SELECT 1 FROM circles WHERE id=? AND `+canUse, id, uid).Scan(&n)
+// checkCircle は、その人が見られるサークルかを確かめ、どのイベントのものかを返す
+func (db *DB) checkCircle(uid, id int64) (event string, err error) {
+	err = db.QueryRow(`SELECT event_id FROM circles WHERE id=? AND `+canUse, id, uid).Scan(&event)
 	if errors.Is(err, sql.ErrNoRows) {
-		return errNotFound
+		return "", errNotFound
 	}
-	return err
+	return event, err
 }
 
 // setImage は画像のファイル名を変え、変更後のサークルと、要らなくなったファイル名を返す

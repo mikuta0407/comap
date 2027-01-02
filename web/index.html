@@ -32,6 +32,7 @@
       <button id="miCSV">リストCSV書き出し</button>
       <button id="miVector">図形だけで表示(画像なし)</button>
       <button id="miView">表示設定(濃さ・文字・画像)</button>
+      <button id="miArchive">過去の回</button>
       <button id="miPosEdit">位置編集モード</button>
       <button id="miCalib">ブロック調整モード</button>
       <button id="miReload">再読み込み</button>
@@ -47,6 +48,11 @@
 </div>
 
 <div id="syncBar" role="status" hidden></div>
+<div id="archiveBar" hidden>
+  <span><b>{{EVENT}} の記録</b> <span id="lockState"></span></span>
+  <button id="lockBtn"></button>
+  <a href="/">今の回へ戻る</a>
+</div>
 
 <main>
   <section id="mapview">
@@ -99,7 +105,7 @@
     <button type="button" id="panelAddBtn">＋ 新規追加</button>
     <button id="panelClose">✕</button>
   </div>
-  <form id="circleForm">
+  <form id="circleForm"><fieldset id="formLock">
     <div class="row">
       <label>日
         <select name="day"></select>
@@ -156,7 +162,7 @@
       <button type="button" id="resetPosBtn">自動配置に戻す</button>
       <button type="button" id="deleteBtn" class="danger">削除</button>
     </div>
-  </form>
+  </fieldset></form>
 </aside>
 
 <dialog id="importDlg">
@@ -172,6 +178,12 @@
     <button id="importCancel">閉じる</button>
   </div>
   <pre id="importResult"></pre>
+</dialog>
+
+<dialog id="archiveDlg">
+  <div class="dlg-head"><h3>過去の回</h3><button id="archiveClose" title="閉じる">✕</button></div>
+  <p class="help">開いた直後は、うっかり変えないようにロックしています。圏外では開けません。</p>
+  <ul id="archiveList" class="plain"></ul>
 </dialog>
 
 <dialog id="groupDlg">

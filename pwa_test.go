@@ -35,7 +35,7 @@ func TestPWAFiles(t *testing.T) {
 	}
 	// 画面が使うファイルは、版が付いていて、全部取れること(1つでも欠けると控えを作れない)
 	w := httptest.NewRecorder()
-	(&Server{ev: &Event{Name: "T"}}).page(w, "web/index.html")
+	(&Server{}).page(w, "web/index.html", &Event{Name: "T"})
 	urls := regexp.MustCompile(`/static/[^"]+`).FindAllString(w.Body.String(), -1)
 	if len(urls) < 4 || strings.Contains(w.Body.String(), "{{") {
 		t.Fatalf("index: %v", urls)
