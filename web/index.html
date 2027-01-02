@@ -19,7 +19,7 @@
   <nav class="days" id="dayNav"></nav>
   <nav class="views">
     <button id="viewMapBtn" class="on">地図</button>
-    <button id="viewListBtn">リスト</button>
+    <button id="viewListBtn">リスト<svg id="missBadge" viewBox="0 0 24 24" role="img" aria-label="買い忘れかもしれない品目があります" hidden><circle cx="12" cy="12" r="11" fill="#fc0" stroke="#000" stroke-width="2"/><path d="M12 6v7" stroke="#000" stroke-width="3" stroke-linecap="round"/><circle cx="12" cy="17.5" r="1.8"/></svg></button>
   </nav>
   <select id="groupQuick" title="表示するグループ" aria-label="表示するグループ" hidden></select>
   <div class="menu-wrap">
@@ -106,6 +106,7 @@
       <button id="listCSVBtn" title="表示中のリストをCSVで保存">CSV</button>
       <button id="listAddBtn">＋ 追加</button>
     </div>
+    <div id="missNote" hidden></div>
     <div id="listBody"></div>
     <div id="totals"></div>
   </section>
@@ -182,7 +183,7 @@
   <p class="help">1行1サークル、タブまたはカンマ区切り:<br>
   <code>日, スペース, サークル名, 分類, 依頼者, メモ</code><br>
   例: <code>1&#9;<span id="importExample"></span>&#9;サンプル&#9;絶対&#9;&#9;新刊</code><br>
-  分類: 絶対 / できれば / もしあれば / 見送り / お使い / 通販 / DL(省略=できれば)</p>
+  分類: 絶対 / できれば / もしあれば / 見送り / お使い / ご挨拶 / 通販 / DL(省略=できれば)</p>
   <p id="importGroupWrap" hidden><label>取り込み先のグループ <select id="importGroup"></select></label></p>
   <textarea id="importText" rows="10"></textarea>
   <div class="dlg-actions">

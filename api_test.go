@@ -239,13 +239,13 @@ func TestImport(t *testing.T) {
 
 func TestImportOnlineCategory(t *testing.T) {
 	a := newTestApp(t)
-	body, _ := json.Marshal(map[string]string{"text": "1\t東ア01a\tA\t通販・DLあり\n1\t東ア02a\tB\t通販\n1\t東ア03a\tC\tDL"})
+	body, _ := json.Marshal(map[string]string{"text": "1\t東ア01a\tA\t通販・DLあり\n1\t東ア02a\tB\t通販\n1\t東ア03a\tC\tDL\n1\t東ア04a\tD\tご挨拶"})
 	a.do("POST", "/api/import", string(body))
 	cs, _ := a.s.db.listCircles(1)
-	if len(cs) != 3 {
+	if len(cs) != 4 {
 		t.Fatalf("%d件", len(cs))
 	}
-	want := map[string]string{"A": "online", "B": "online", "C": "dl"}
+	want := map[string]string{"A": "online", "B": "online", "C": "dl", "D": "greet"}
 	for _, c := range cs {
 		if c.Category != want[c.Name] {
 			t.Errorf("%s: %s", c.Name, c.Category)

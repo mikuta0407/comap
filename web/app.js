@@ -10,6 +10,7 @@ const CATS = {
   maybe:  { label: 'もしあれば', color: '#fbc02d', fg: '#4a3b00' },
   skip:   { label: '見送り',   color: '#90a4ae', fg: '#fff' },
   errand: { label: 'お使い',   color: '#8e24aa', fg: '#fff' },
+  greet:  { label: 'ご挨拶',   color: '#795548', fg: '#fff' },
   online: { label: '通販',     color: '#00897b', fg: '#fff' }, // 分ける前の「通販・DLあり」もこのキー
   dl:     { label: 'DL',       color: '#1e88e5', fg: '#fff' },
 };
@@ -17,7 +18,7 @@ function catOf(c) { return CATS[c.category] || CATS.want; }
 // 会場で買わないものは、リストにだけ出す
 function onMap(c) { return !['online', 'dl', 'skip'].includes(c.category); }
 const CAT_KEYS = Object.keys(CATS);
-const CAT_ORDER = { must: 0, errand: 1, want: 2, maybe: 3, online: 4, dl: 5, skip: 6 };
+const CAT_ORDER = { must: 0, errand: 1, want: 2, maybe: 3, greet: 4, online: 5, dl: 6, skip: 7 };
 
 // 過去の回(/archive/<ID>)を開いているときの、その回の ID。今の回なら空。
 // 会場で使う今の回の控えと表示設定を壊さないよう、過去の回では端末に何も保存しない(購入チェックの未送信分は除く)
@@ -271,6 +272,12 @@ function circleDone(c) {
   return itemsClosed(c);
 }
 function itemsClosed(c) { return c.memo_mode === 'items' && c.items.length > 0 && c.items.every((it) => it.purchased || it.soldout); }
+// 買い忘れていそうな品目。完了にしたのに、品目の一部だけが未完了で残っているもの。
+// どれにもチェックの無いサークルは、品目ごとのチェックを使っていないとみなして数えない
+function missedItems(c) {
+  if (c.memo_mode !== 'items' || !circleDone(c) || !c.items.some((it) => it.purchased || it.soldout)) return [];
+  return c.items.filter((it) => !it.purchased && !it.soldout);
+}
 // 未完了に戻すときの値。全品目が終わっているときだけ、自動で完了や完売に戻らないよう 'undone' で固定する
 function notDone(c) { return itemsClosed(c) ? 'undone' : 'auto'; }
 function circleVisible(c) {
@@ -1678,9 +1685,24 @@ function listCircles() {
   return cs;
 }
 
+// 「リスト」ボタンに印を付け、いまのリストに出ていないもの(別の日や絞り込み中)は上に並べる
+function renderMissed(shown) {
+  const missed = state.circles.filter((c) => missedItems(c).length);
+  $('#missBadge').toggleAttribute('hidden', !missed.length);
+  $('#viewListBtn').title = missed.length ? '買い忘れかもしれない品目があります' : '';
+  const hidden = missed.filter((c) => !shown.includes(c));
+  $('#missNote').hidden = !hidden.length;
+  $('#missNote').replaceChildren('ほかにも、買い忘れかもしれない品目があります: ', ...hidden.map((c) => {
+    const b = document.createElement('button');
+    b.textContent = `${c.day}日目 ${spaceStr(c)} ${c.name}`;
+    b.onclick = () => { if (confirmDiscard('別のサークルを開きます')) { cur.sel = c.id; openPanel(c); } };
+    return b;
+  }));
+}
 function renderList() {
   const cs = listCircles();
   const body = $('#listBody');
+  renderMissed(cs);
   const prio = cur.sort === 'prio' && !cur.locked; // ロック中は並べるだけ
   // 優先度のあるものと無いものの境目。ドラッグで越えると、付いたり外れたりする
   const line = (day) => `<tr class="prio-line" data-day="${day}"><td colspan="${cur.allDays ? 8 : 7}">▲ 優先度あり(⠿ をドラッグで入れ替え)　▼ 優先度なし</td></tr>`;
@@ -1696,13 +1718,14 @@ function renderList() {
     const done = circleDone(c), sold = soldOut(c);
     let sub = 0, subBought = 0, subSold = 0;
     let cellHTML = '';
+    const missed = missedItems(c);
     if (c.memo_mode === 'items') {
       for (const it of c.items) {
         const amt = it.price * it.qty;
         sub += amt;
         if (it.purchased) subBought += amt;
         if (it.soldout) subSold += amt;
-        cellHTML += `<div class="item-line${it.purchased || it.soldout ? ' bought' : ''}">
+        cellHTML += `<div class="item-line${it.purchased || it.soldout ? ' bought' : ''}${missed.includes(it) ? ' missed' : ''}">
           <input type="checkbox" data-cid="${c.id}" data-iid="${it.id}" ${it.purchased ? 'checked' : ''}${lock}>
           <span class="iname">${esc(it.name) || '(品名なし)'}</span>
           ${it.soldout ? '<span class="sold-badge">完売</span>' : ''}${it.requester ? `<span class="req-badge">${esc(it.requester)}</span>` : ''}

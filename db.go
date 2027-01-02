@@ -245,7 +245,7 @@ func insertItem(tx *sql.Tx, circleID int64, it *Item) error {
 }
 
 // errDuplicate: 同じサークルが登録済み
-var errDuplicate = errors.New("同じ日・スペース・名前のサークルが、もう登録されています")
+var errDuplicate = errors.New("同日/同スペース に 同一名称のサークルが、既に登録されています")
 
 func (db *DB) createCircle(gid int64, c *Circle) error {
 	tx, err := db.Begin()

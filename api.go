@@ -353,9 +353,9 @@ func (s *Server) apiDeleteBlock(w http.ResponseWriter, r *http.Request) {
 //
 // 日とスペースは全角でもよい。同じ日・スペース・サークル名が登録済みの行は取り込まない。
 var categoryNames = map[string]string{
-	"絶対": "must", "できれば": "want", "もしあれば": "maybe", "見送り": "skip", "お使い": "errand",
+	"絶対": "must", "できれば": "want", "もしあれば": "maybe", "見送り": "skip", "お使い": "errand", "ご挨拶": "greet",
 	"通販": "online", "通販・DLあり": "online", "online": "online", "DL": "dl", "dl": "dl",
-	"must": "must", "want": "want", "maybe": "maybe", "skip": "skip", "errand": "errand",
+	"must": "must", "want": "want", "maybe": "maybe", "skip": "skip", "errand": "errand", "greet": "greet",
 }
 
 // splitImportLine は1行を最大6列に分ける。最後の列(メモ)に含まれる区切り文字は残す。
@@ -457,7 +457,7 @@ func (s *Server) apiImport(w http.ResponseWriter, r *http.Request) {
 		} else if get(3) == "" {
 			c.Category = "want"
 		} else {
-			errs = append(errs, fmt.Sprintf("%d行目: 分類が不正です(絶対/できれば/もしあれば/見送り/お使い/通販/DL): %q", ln+1, get(3)))
+			errs = append(errs, fmt.Sprintf("%d行目: 分類が不正です(絶対/できれば/もしあれば/見送り/お使い/ご挨拶/通販/DL): %q", ln+1, get(3)))
 			continue
 		}
 		c.Requester = get(4)
