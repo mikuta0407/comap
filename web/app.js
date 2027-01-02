@@ -603,6 +603,7 @@ async function pullState() {
 function startSync() {
   const wake = () => {
     if (document.visibilityState !== 'visible') return;
+    if (panel.hidden && !cur.placing && openToday()) renderAll();
     sync();
     loadAllMaps(); // 読み込みに失敗した地図や画像があれば再試行
     loadPics();
@@ -613,6 +614,17 @@ function startSync() {
 }
 
 /* ================= 描画: ヘッダ/フィルタ ================= */
+// 会期中に開いたら(開いたまま日付が変わったときも)、その日を出す。会期の外では前回の日のまま
+let openedOn = '';
+function openToday() {
+  const today = (o) => new Date().toLocaleDateString('ja-JP', { timeZone: 'Asia/Tokyo', month: 'numeric', day: 'numeric', ...o });
+  if (openedOn === today()) return false;
+  openedOn = today();
+  const i = state.days.findIndex((d) => d === today() || d === today({ weekday: 'short' })); // 12/29 か 12/29(火)
+  if (i < 0 || cur.day === i + 1) return false;
+  cur.day = i + 1;
+  return true;
+}
 function renderDayNav() {
   const nav = $('#dayNav');
   nav.innerHTML = '';
@@ -2278,6 +2290,7 @@ async function refresh() {
   cur.vector = !state.me.raster;
   if (!state.maps.some((m) => m.id === cur.map) && state.maps.length) cur.map = state.maps[0].id;
   if (cur.day > state.days.length) cur.day = 1;
+  openToday();
   form.day.replaceChildren(...state.days.map((_, i) => new Option(`${i + 1}日目`, i + 1)));
   form.area.replaceChildren(...state.areas.map((a) => new Option(a, a)));
   $('#importExample').textContent = state.event.example;
