@@ -119,6 +119,8 @@ func normalizeURL(s string) (string, error) {
 	return u.String(), nil
 }
 
+func normalizePriority(p int) int { return min(max(p, 0), 9999) }
+
 func (ev *Event) normalizeCircle(c *Circle) {
 	c.Block = ev.normalizeBlock(c.Area, c.Block)
 	if c.Day < 1 || c.Day > len(ev.Days) {
@@ -132,7 +134,7 @@ func (ev *Event) normalizeCircle(c *Circle) {
 	if c.Category == "" {
 		c.Category = "want"
 	}
-	c.Priority = min(max(c.Priority, 0), 9999)
+	c.Priority = normalizePriority(c.Priority)
 	if c.MemoMode != "memo" {
 		c.MemoMode = "items"
 	}
@@ -214,6 +216,18 @@ func (s *Server) apiPatchCircle(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, 200, c)
+}
+
+// apiSetPriorities は、リストで並べ替えた優先度をまとめて保存する
+func (s *Server) apiSetPriorities(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		Priorities map[int64]int `json:"priorities"` // サークルの ID → 優先度
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		apiError(w, 400, err)
+		return
+	}
+	done(w, s.db.setPriorities(userOf(r).ID, req.Priorities))
 }
 
 func (s *Server) apiPatchItem(w http.ResponseWriter, r *http.Request) {

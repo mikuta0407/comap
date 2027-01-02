@@ -557,7 +557,7 @@ async function sync() {
   } finally {
     syncing = false;
     // 地図の操作中は描き直さず、次の同期に回す
-    if (needRender && !drag && !pointers.size) { needRender = false; renderAll(); }
+    if (needRender && !drag && !rowDrag && !pointers.size) { needRender = false; renderAll(); }
     renderSyncBar();
   }
 }
@@ -580,7 +580,7 @@ async function pullState() {
     return false;
   }
   // 取得中に手元で変更・操作があったら捨て、次の同期に任せる
-  if (seq !== mutSeq || drag || pointers.size) return true;
+  if (seq !== mutSeq || drag || rowDrag || pointers.size) return true;
   applyPending(st.circles);
   stateETag = etag;
   const pick = ({ circles, me, groups, group, all, blocks }) => ({ circles, me, groups, group, all, ...(full ? { blocks } : {}) });
@@ -1622,13 +1622,16 @@ async function patchCircle(id, fields) {
 }
 
 /* ================= リスト ================= */
+function spaceKey(c) { return [c.day, c.area, c.block, pad2(c.num), c.side].join('|'); }
+function byPriority(a, b) {
+  return a.day - b.day || (a.priority || Infinity) - (b.priority || Infinity) || spaceKey(a).localeCompare(spaceKey(b), 'ja');
+}
 function listCircles() {
   let cs = state.circles.filter((c) => (cur.allDays || c.day === cur.day) && circleVisible(c));
-  const spaceKey = (c) => [c.day, c.area, c.block, pad2(c.num), c.side].join('|');
   if (cur.sort === 'cat') {
     cs.sort((a, b) => (CAT_ORDER[a.category] - CAT_ORDER[b.category]) || spaceKey(a).localeCompare(spaceKey(b), 'ja'));
   } else if (cur.sort === 'prio') {
-    cs.sort((a, b) => a.day - b.day || (a.priority || Infinity) - (b.priority || Infinity) || spaceKey(a).localeCompare(spaceKey(b), 'ja'));
+    cs.sort(byPriority);
   } else {
     cs.sort((a, b) => spaceKey(a).localeCompare(spaceKey(b), 'ja'));
   }
@@ -1638,12 +1641,17 @@ function listCircles() {
 function renderList() {
   const cs = listCircles();
   const body = $('#listBody');
-  let html = `<table class="ls"><thead><tr>
-    <th>✓</th>${cur.allDays ? '<th>日</th>' : ''}<th>スペース</th><th>サークル</th><th>品目 / メモ</th><th style="text-align:right">小計</th><th></th>
+  const prio = cur.sort === 'prio';
+  // 優先度のあるものと無いものの境目。ドラッグで越えると、付いたり外れたりする
+  const line = (day) => `<tr class="prio-line" data-day="${day}"><td colspan="${cur.allDays ? 8 : 7}">▲ 優先度あり(⠿ をドラッグで入れ替え)　▼ 優先度なし</td></tr>`;
+  let html = `<table class="ls${prio ? ' prio' : ''}"><thead><tr>
+    ${prio ? '<th></th>' : ''}<th>✓</th>${cur.allDays ? '<th>日</th>' : ''}<th>スペース</th><th>サークル</th><th>品目 / メモ</th><th style="text-align:right">小計</th><th></th>
   </tr></thead><tbody>`;
   let total = 0, bought = 0;
   const excluded = new Set(); // 予算から外したものの種類
-  for (const c of cs) {
+  for (const [i, c] of cs.entries()) {
+    const prev = cs[i - 1], next = cs[i + 1];
+    if (prio && !c.priority && (!prev || prev.day !== c.day || prev.priority)) html += line(c.day);
     const done = circleDone(c), sold = soldOut(c);
     let sub = 0, subBought = 0, subSold = 0;
     let cellHTML = '';
@@ -1670,7 +1678,8 @@ function renderList() {
     else if (subSold) excluded.add('完売');
     total += skipped ? subBought : sub - subSold;
     bought += subBought;
-    html += `<tr class="circle-row${done || sold ? ' done' : ''}${sold ? ' sold' : ''}" data-cid="${c.id}">
+    html += `<tr class="circle-row${done || sold ? ' done' : ''}${sold ? ' sold' : ''}" data-cid="${c.id}" data-day="${c.day}">
+      ${prio ? '<td class="c-drag"><button class="dragbtn" title="ドラッグで優先度を入れ替え" aria-label="ドラッグで優先度を入れ替え">⠿</button></td>' : ''}
       <td class="c-chk"><input type="checkbox" class="cdone" data-cid="${c.id}" ${done ? 'checked' : ''} title="購入完了"></td>
       ${cur.allDays ? `<td class="c-day">${c.day}日目</td>` : ''}
       <td class="sp">${esc(spaceStr(c))}</td>
@@ -1679,6 +1688,7 @@ function renderList() {
       <td class="c-sub" style="text-align:right;white-space:nowrap">${sub ? '¥' + sub.toLocaleString() : ''}</td>
       <td class="c-map">${safeURL(c.url) ? `<a class="linkbtn" href="${esc(c.url)}" target="_blank" rel="noopener noreferrer" title="${esc(c.url)}">URL ↗</a>` : ''}${onMap(c) ? `<button class="jumpbtn" data-cid="${c.id}">地図</button>` : ''}</td>
     </tr>`;
+    if (prio && c.priority && (!next || next.day !== c.day)) html += line(c.day);
   }
   html += '</tbody></table>';
   body.innerHTML = html;
@@ -1714,6 +1724,81 @@ $('#listBody').addEventListener('click', (e) => {
     if (c) { cur.sel = c.id; openPanel(c); }
   }
 });
+
+/* ---- 優先度をドラッグで入れ替える ---- */
+let rowDrag = null; // { id, row, rows, y, before, timer }
+// id のサークルを、before の行の前(null なら最後)へ動かしたときの優先度。変わるものだけを返す
+function movedPriorities(id, rows, before) {
+  const moved = state.circles.find((c) => c.id === id);
+  const at = before ? rows.indexOf(before) : rows.length;
+  const cid = (row) => row && Number(row.dataset.cid);
+  // 絞り込みで隠れているものも含めて並べ、見えている隣を目印に差し込む
+  const order = state.circles.filter((c) => c.day === moved.day && c.priority && c !== moved).sort(byPriority);
+  if (at <= rows.findIndex((r) => r.classList.contains('prio-line'))) {
+    const next = order.findIndex((c) => c.id === cid(before)), prev = order.findIndex((c) => c.id === cid(rows[at - 1]));
+    order.splice(next >= 0 ? next : prev >= 0 ? prev + 1 : order.length, 0, moved);
+  }
+  const out = { [id]: 0 };
+  let n = 0, prev = null;
+  for (const c of order) {
+    if (!prev || prev === moved || c === moved || c.priority !== prev.priority) n++; // 同じ番号にしてあるものは、そろえたまま
+    out[c.id] = n;
+    prev = c;
+  }
+  return Object.fromEntries(Object.entries(out).filter(([k, v]) => state.circles.find((c) => c.id === Number(k)).priority !== v));
+}
+async function savePriorities(prio) {
+  if (!Object.keys(prio).length) return;
+  const reopen = editing && editing.id in prio && !panel.hidden && !panelDirty();
+  const apply = (p) => {
+    for (const c of state.circles) if (c.id in p) c.priority = p[c.id];
+    renderAll();
+    if (reopen && editing) openPanel(editing);
+  };
+  const was = Object.fromEntries(state.circles.filter((c) => c.id in prio).map((c) => [c.id, c.priority]));
+  apply(prio);
+  try { await api('PATCH', '/api/circles', { priorities: prio }); } catch (e) { apply(was); }
+}
+function dragRow() {
+  const d = rowDrag, view = $('#listview').getBoundingClientRect(), bottom = $('#totals').getBoundingClientRect().top;
+  // 端に近づけたら送る
+  const edge = d.y < view.top + 50 ? -1 : d.y > bottom - 50 ? 1 : 0;
+  if (edge) $('#listview').scrollTop += edge * 8;
+  d.before = d.rows.find((r) => { const b = r.getBoundingClientRect(); return d.y < b.top + b.height / 2; }) || null;
+  for (const r of d.rows) r.classList.toggle('drop-before', r === d.before);
+  d.rows[d.rows.length - 1].classList.toggle('drop-after', !d.before);
+}
+function endRowDrag(save) {
+  const d = rowDrag;
+  if (!d) return;
+  clearInterval(d.timer);
+  rowDrag = null;
+  for (const r of [d.row, ...d.rows]) r.classList.remove('dragging', 'drop-before', 'drop-after');
+  if (save && d.moved) savePriorities(movedPriorities(d.id, d.rows, d.before));
+}
+$('#listBody').addEventListener('pointerdown', (e) => {
+  const btn = e.target instanceof Element && e.target.closest('.dragbtn');
+  if (!btn || rowDrag || e.button) return;
+  e.preventDefault();
+  const row = btn.closest('tr');
+  const rows = [...row.parentElement.children].filter((r) => r !== row && r.dataset.day === row.dataset.day);
+  rowDrag = { id: Number(row.dataset.cid), row, rows, pointer: e.pointerId, sy: e.clientY, y: e.clientY, before: null, moved: false };
+  btn.setPointerCapture(e.pointerId);
+});
+$('#listBody').addEventListener('pointermove', (e) => {
+  const d = rowDrag;
+  if (!d || e.pointerId !== d.pointer) return;
+  d.y = e.clientY;
+  if (!d.moved) {
+    if (Math.abs(d.y - d.sy) < 5) return;
+    d.moved = true;
+    d.row.classList.add('dragging');
+    d.timer = setInterval(dragRow, 16);
+  }
+  dragRow();
+});
+$('#listBody').addEventListener('pointerup', (e) => { if (rowDrag && e.pointerId === rowDrag.pointer) endRowDrag(true); });
+$('#listBody').addEventListener('pointercancel', () => endRowDrag(false));
 
 async function jumpToCircle(id) {
   const c = state.circles.find((x) => x.id === id);

@@ -165,6 +165,7 @@ func (s *Server) routes() http.Handler {
 	mux.HandleFunc("POST /api/logout", s.withAPIAuth(s.apiLogout))
 	mux.HandleFunc("GET /api/state", s.withAPIAuth(s.apiState))
 	mux.HandleFunc("POST /api/circles", s.withAPIAuth(s.apiCreateCircle))
+	mux.HandleFunc("PATCH /api/circles", s.withAPIAuth(s.apiSetPriorities))
 	mux.HandleFunc("PATCH /api/circles/{id}", s.withAPIAuth(s.apiPatchCircle))
 	mux.HandleFunc("PUT /api/circles/{id}", s.withAPIAuth(s.apiPatchCircle)) // 更新前の画面を開いたままの端末用
 	mux.HandleFunc("PATCH /api/items/{id}", s.withAPIAuth(s.apiPatchItem))

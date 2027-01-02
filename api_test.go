@@ -317,6 +317,27 @@ func TestPriority(t *testing.T) {
 	}
 }
 
+func TestSetPriorities(t *testing.T) {
+	a := newTestApp(t)
+	x := a.circle("POST", "/api/circles", `{"name":"A","priority":1}`)
+	y := a.circle("POST", "/api/circles", `{"name":"B"}`)
+	other := a.circle("POST", "/api/circles", `{"name":"C","priority":5}`)
+	if _, err := a.s.db.Exec(`INSERT INTO user_groups(id,name,created_at) VALUES(99,'他','')`); err != nil {
+		t.Fatal(err)
+	}
+	a.s.db.Exec(`UPDATE circles SET group_id=99 WHERE id=?`, other.ID)
+	w := a.do("PATCH", "/api/circles", fmt.Sprintf(`{"priorities":{"%d":2,"%d":1,"%d":9,"12345":3}}`, x.ID, y.ID, other.ID))
+	if w.Code != 200 {
+		t.Fatal(w.Code, w.Body)
+	}
+	cs, _ := a.s.db.listCircles(1, 99)
+	for _, c := range cs {
+		if want := map[string]int{"A": 2, "B": 1, "C": 5}[c.Name]; c.Priority != want {
+			t.Errorf("%s: %d", c.Name, c.Priority)
+		}
+	}
+}
+
 func TestCombinedSpace(t *testing.T) {
 	a := newTestApp(t)
 	body, _ := json.Marshal(map[string]string{"text": "1\t東ア01ab\tA\n1\t東ア０２ＡＢ\tB\n1\t東ア03b\tC\n1\t東ア04\tD\n1\t東ア05ba\tE\n1\t東ア06abc\tF"})

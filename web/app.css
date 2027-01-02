@@ -118,6 +118,12 @@ td.sp{font-family:ui-monospace,monospace;white-space:nowrap}
 .req-badge{background:#e9d8fd;color:#553c9a;border-radius:4px;font-size:.72rem;padding:0 .3rem;white-space:nowrap}
 .sold-badge{background:#fed7d7;color:#9b2c2c;border-radius:4px;font-size:.72rem;font-weight:700;padding:0 .3rem;white-space:nowrap}
 .prio-badge{background:#2d3748;color:#fff;border-radius:4px;font-size:.75rem;font-weight:700;padding:0 .35rem}
+.dragbtn{border:none;background:none;color:var(--sub);font-size:1.15rem;line-height:1;padding:.15rem .35rem;cursor:grab;touch-action:none;-webkit-user-select:none;user-select:none;-webkit-touch-callout:none}
+table.ls tr.prio-line td{background:#edf2f7;color:var(--sub);font-size:.75rem;text-align:center;padding:.2rem}
+table.ls:has(.dragging){overflow:visible} /* 先頭に出す目印が切れないように */
+table.ls tr.dragging{opacity:.4}
+table.ls tr.drop-before{box-shadow:0 -3px 0 var(--accent)}
+table.ls tr.drop-after{box-shadow:0 3px 0 var(--accent)}
 .note-txt{color:var(--sub);white-space:pre-wrap}
 #totals{position:sticky;bottom:0;background:var(--dark);color:#fff;margin-top:.6rem;padding:.5rem .8rem;border-radius:9px;display:flex;gap:1.2rem;font-size:.9rem;flex-wrap:wrap}
 #totals b{color:var(--accent)}
@@ -218,6 +224,10 @@ dialog code{background:#edf2f7;padding:0 .3em;border-radius:4px}
   table.ls thead{display:none}
   table.ls tr.circle-row{display:grid;grid-template-columns:auto auto 1fr auto;border-bottom:1px solid var(--line);padding:.35rem .5rem;column-gap:.6rem;align-items:center;
     grid-template-areas:"chk sp day map" "chk name name sub" "chk items items items"}
+  table.ls.prio tr.circle-row{grid-template-columns:auto auto auto 1fr auto;grid-template-areas:"drag chk sp day map" "drag chk name name sub" "drag chk items items items"}
+  table.ls tr.prio-line,table.ls tr.prio-line td{display:block}
+  .c-drag{grid-area:drag;align-self:stretch}
+  .dragbtn{height:100%;min-height:44px;padding:0 .5rem;margin-left:-.5rem}
   table.ls td{border:none;padding:.12rem 0;min-width:0;overflow-wrap:anywhere}
   table.ls tr.done{background:#e2e8f0;border-color:#cbd5e0}
   table.ls tr.sold{background:#fde3e3}
@@ -242,5 +252,5 @@ dialog code{background:#edf2f7;padding:0 .3em;border-radius:4px}
   #listview{display:block!important}
   #totals{position:static;color:#000;background:#eee}
   #totals b{color:#000}
-  .jumpbtn,.linkbtn{display:none}
+  .jumpbtn,.linkbtn,.c-drag,table.prio th:first-child,.prio-line{display:none}
 }

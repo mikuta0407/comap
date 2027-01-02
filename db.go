@@ -376,6 +376,22 @@ func (db *DB) patchCircle(uid, id int64, body []byte) (*Circle, error) {
 	return out, tx.Commit()
 }
 
+// setPriorities は、見られるサークルの優先度だけを変える。ほかの人が削除したものは飛ばす
+func (db *DB) setPriorities(uid int64, prio map[int64]int) error {
+	tx, err := db.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	for id, p := range prio {
+		if _, err := tx.Exec(`UPDATE circles SET priority=?,updated_at=? WHERE id=? AND `+canUse,
+			normalizePriority(p), time.Now().Format(time.RFC3339), id, uid); err != nil {
+			return err
+		}
+	}
+	return tx.Commit()
+}
+
 // setPurchased はアイテム1件の購入チェックだけを変更し(完売は取り消す)、変更後のサークルを返す
 func (db *DB) setPurchased(uid, itemID int64, purchased bool) (*Circle, error) {
 	tx, err := db.Begin()
