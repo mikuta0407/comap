@@ -117,7 +117,7 @@ func openDB(path string, ev *Event) (*DB, error) {
 		return nil, err
 	}
 	db.SetMaxOpenConns(1)
-	if _, err := db.Exec(schema + userSchema); err != nil {
+	if _, err := db.Exec(schema + userSchema + strokeSchema); err != nil {
 		return nil, err
 	}
 	// イベントの区別が無かった頃の DB は、すべて C109 のデータ

@@ -52,6 +52,11 @@ func (s *Server) apiState(w http.ResponseWriter, r *http.Request) {
 		apiError(w, 500, err)
 		return
 	}
+	strokes, err := db.listStrokes(gids...)
+	if err != nil {
+		apiError(w, 500, err)
+		return
+	}
 	areas := []string{}
 	for _, a := range ev.Areas {
 		areas = append(areas, a.Name)
@@ -62,6 +67,7 @@ func (s *Server) apiState(w http.ResponseWriter, r *http.Request) {
 		"areas":   areas,
 		"maps":    ev.clientMaps(),
 		"circles": circles,
+		"strokes": strokes,
 		"me":      u,
 		"groups":  groups,
 		"group":   group, // 参加しているグループが無いときと、全グループ表示のときは null

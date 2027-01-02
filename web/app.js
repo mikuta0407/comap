@@ -23,14 +23,14 @@ const CAT_ORDER = { must: 0, errand: 1, want: 2, maybe: 3, online: 4, dl: 5, ski
 // 会場で使う今の回の控えと表示設定を壊さないよう、過去の回では端末に何も保存しない(購入チェックの未送信分は除く)
 const ARCHIVE = (location.pathname.match(/^\/archive\/([^/]+)$/) || [])[1] || '';
 
-let state = { me: {}, groups: [], group: null, event: {}, maps: [], areas: [], circles: [], blocks: [], days: [] };
+let state = { me: {}, groups: [], group: null, event: {}, maps: [], areas: [], circles: [], strokes: [], blocks: [], days: [] };
 let mapImages = {}; // map_id -> {img, w, h, ok}
 let cur = {
   day: 1, map: '', group: 0, view: 'map',
   cats: new Set(CAT_KEYS), requester: '', hideDone: false, rot: 0,
-  calib: false, posEdit: false, sel: null, placing: null, locked: !!ARCHIVE, allDays: false, sort: 'space',
+  calib: false, posEdit: false, draw: false, drawTool: 'red', sel: null, placing: null, locked: !!ARCHIVE, allDays: false, sort: 'space',
 };
-const VIEW_DEFAULTS = { mapOpacity: 55, vectorOpacity: 100, labelSize: 36, picSize: 180, labelMode: 'pic', showPrio: true }; // 画像と図形の濃さ(%)、ラベルの文字と画像の大きさ、ラベルに出すもの(pic / text / both)、優先度を出すか
+const VIEW_DEFAULTS = { mapOpacity: 55, vectorOpacity: 100, labelSize: 36, picSize: 180, labelMode: 'pic', showPrio: true, showDraw: true }; // 画像と図形の濃さ(%)、ラベルの文字と画像の大きさ、ラベルに出すもの(pic / text / both)、優先度と手書きを出すか
 Object.assign(cur, VIEW_DEFAULTS);
 let vbByMap = {}; // map_id -> viewBox
 let vb = null;
@@ -111,7 +111,7 @@ function savePrefs() {
       day: cur.day, map: cur.map, group: cur.group, view: cur.view, cats: [...cur.cats], knownCats: CAT_KEYS,
       requester: cur.requester, hideDone: cur.hideDone, allDays: cur.allDays, sort: cur.sort,
       rot: cur.rot, mapOpacity: cur.mapOpacity, vectorOpacity: cur.vectorOpacity, labelSize: cur.labelSize,
-      picSize: cur.picSize, labelMode: cur.labelMode, showPrio: cur.showPrio,
+      picSize: cur.picSize, labelMode: cur.labelMode, showPrio: cur.showPrio, showDraw: cur.showDraw,
     }));
   } catch (e) {}
 }
@@ -141,6 +141,7 @@ function loadPrefs() {
     if (p.picSize >= 80 && p.picSize <= 400) cur.picSize = p.picSize;
     if (['pic', 'text', 'both'].includes(p.labelMode)) cur.labelMode = p.labelMode;
     if (typeof p.showPrio === 'boolean') cur.showPrio = p.showPrio;
+    if (typeof p.showDraw === 'boolean') cur.showDraw = p.showDraw;
   } catch (e) {}
 }
 
@@ -594,7 +595,7 @@ async function pullState() {
   if (seq !== mutSeq || drag || rowDrag || pointers.size) return true;
   applyPending(st.circles);
   stateETag = etag;
-  const pick = ({ circles, me, groups, group, all, blocks }) => ({ circles, me, groups, group, all, ...(full ? { blocks } : {}) });
+  const pick = ({ circles, strokes, me, groups, group, all, blocks }) => ({ circles, strokes, me, groups, group, all, ...(full ? { blocks } : {}) });
   if (JSON.stringify(pick(st)) !== JSON.stringify(pick(state))) {
     const was = state.group;
     Object.assign(state, pick(st));
@@ -614,7 +615,7 @@ async function pullState() {
 function startSync() {
   const wake = () => {
     if (document.visibilityState !== 'visible') return;
-    if (panel.hidden && !cur.placing && openToday()) renderAll();
+    if (panel.hidden && !cur.placing && !cur.draw && openToday()) renderAll();
     sync();
     loadAllMaps(); // 読み込みに失敗した地図や画像があれば再試行
     loadPics();
@@ -768,6 +769,7 @@ function applyViewSettings() {
   $('#setLabelVal').textContent = cur.labelSize;
   $('#setMode').value = cur.labelMode;
   $('#setPrio').checked = cur.showPrio;
+  $('#setDraw').checked = cur.showDraw;
   $('#setPic').value = cur.picSize;
   $('#setPicVal').textContent = cur.picSize;
 }
@@ -775,7 +777,8 @@ function renderMap() {
   renderMapTabs();
   const dim = mapImages[cur.map];
   svg.innerHTML = '';
-  imageEl = overlayG = calibG = null;
+  imageEl = overlayG = calibG = drawG = null;
+  renderDrawBar();
   $('#posHint').hidden = !cur.posEdit;
   $('#mapMsg').hidden = !!(dim && dim.ok);
   if (!dim || !dim.ok) {
@@ -793,6 +796,9 @@ function renderMap() {
   svg.appendChild(base);
   if (showVector()) svg.appendChild(vectorMap(cur.map, dim));
   applyViewSettings();
+  drawG = elt('g', { id: 'drawG', transform: viewTransform(dim) }); // サークルの印とラベルを隠さないよう、その下に置く
+  svg.appendChild(drawG);
+  renderStrokes();
   overlayG = elt('g', { id: 'overlayG' });
   calibG = elt('g', { id: 'calibG' });
   svg.appendChild(overlayG);
@@ -1034,6 +1040,7 @@ svg.addEventListener('pointerdown', (e) => {
   pointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
   if (pointers.size === 2) {
     if (drag && drag.el) drag.el.removeAttribute('transform');
+    cancelStroke();
     const [a, b] = [...pointers.values()];
     pinch = { d: Math.hypot(a.x - b.x, a.y - b.y), mx: (a.x + b.x) / 2, my: (a.y + b.y) / 2 };
     drag = null;
@@ -1047,7 +1054,10 @@ svg.addEventListener('pointerdown', (e) => {
   const calibEl = t && t.closest('.calibrect:not(.tmp)');
   const start = toSvg(e.clientX, e.clientY);
 
-  if (cur.placing) {
+  if (cur.draw && cur.drawTool !== 'move') {
+    if (e.button) return;
+    startStroke(start);
+  } else if (cur.placing) {
     drag = { type: 'place', sx: e.clientX, sy: e.clientY, moved: false };
   } else if (cur.calib && handleEl) {
     const b = state.blocks.find((x) => x.id === Number(handleEl.dataset.bid));
@@ -1070,7 +1080,7 @@ svg.addEventListener('pointerdown', (e) => {
     drag = { type: 'marker', c, el: g, start, dx: 0, dy: 0, moved: false, sx: e.clientX, sy: e.clientY };
   } else {
     // 位置編集モード以外では、マーカー上からでも地図の移動として扱う(誤操作防止)
-    const hit = cur.calib ? null : (labelEl || markerEl);
+    const hit = cur.calib || cur.draw ? null : (labelEl || markerEl);
     const cid = hit ? Number(hit.dataset.cid) : null;
     drag = { type: 'pan', cid, second: !!tap && tap.cid === cid, sx: e.clientX, sy: e.clientY, moved: false };
     cancelTap();
@@ -1098,7 +1108,9 @@ svg.addEventListener('pointermove', (e) => {
   if (!drag || !vb) return;
   const p = toSvg(e.clientX, e.clientY);
 
-  if (drag.type === 'pan') {
+  if (drag.type === 'stroke') {
+    for (const ev of e.getCoalescedEvents ? [...e.getCoalescedEvents(), e] : [e]) moveStroke(toSvg(ev.clientX, ev.clientY));
+  } else if (drag.type === 'pan') {
     if (Math.hypot(e.clientX - drag.sx, e.clientY - drag.sy) > 5) drag.moved = true;
     if (!drag.moved && drag.cid) return;
     const k = viewScale();
@@ -1172,8 +1184,10 @@ async function pointerUp(e) {
   const dim = mapImages[cur.map];
   const p = toSvg(e.clientX, e.clientY);
 
-  if (d.type === 'pan') {
-    if (d.moved) return;
+  if (d.type === 'stroke') {
+    await endStroke(d);
+  } else if (d.type === 'pan') {
+    if (d.moved || cur.draw) return;
     if (d.cid) tapCircle(d.cid, d.second); else dismissPanel();
   } else if (d.type === 'place' && !d.moved && cur.placing) {
     const id = cur.placing;
@@ -1210,7 +1224,7 @@ async function pointerUp(e) {
   }
 }
 svg.addEventListener('pointerup', pointerUp);
-svg.addEventListener('pointercancel', (e) => { pointers.delete(e.pointerId); pinch = null; if (drag && drag.el) drag.el.removeAttribute('transform'); drag = null; svg.classList.remove('panning'); });
+svg.addEventListener('pointercancel', (e) => { pointers.delete(e.pointerId); pinch = null; if (drag && drag.el) drag.el.removeAttribute('transform'); cancelStroke(); drag = null; svg.classList.remove('panning'); });
 
 svg.addEventListener('wheel', (e) => {
   e.preventDefault();
@@ -1886,6 +1900,7 @@ $('#miLogout').onclick = async () => {
   location.href = '/login';
 };
 $('#miPosEdit').onclick = () => {
+  setDraw(false);
   cur.posEdit = !cur.posEdit;
   $('#miPosEdit').classList.toggle('on', cur.posEdit);
   menu.hidden = true;
@@ -1930,11 +1945,13 @@ $('#setRaster').onchange = async (e) => {
 $('#setOpacity').addEventListener('input', (e) => changeView({ [opacityKey()]: Number(e.target.value) }));
 $('#setLabel').addEventListener('input', (e) => changeView({ labelSize: Number(e.target.value) }));
 $('#setPic').addEventListener('input', (e) => changeView({ picSize: Number(e.target.value) }));
+$('#setDraw').onchange = (e) => { changeView({ showDraw: e.target.checked }); renderStrokes(); };
 $('#setPrio').onchange = (e) => changeView({ showPrio: e.target.checked });
 $('#setMode').onchange = (e) => changeView({ labelMode: e.target.value });
-$('#viewReset').onclick = () => changeView({ ...VIEW_DEFAULTS });
+$('#viewReset').onclick = () => { changeView({ ...VIEW_DEFAULTS }); renderStrokes(); };
 $('#mapMsg').onclick = () => { if (mapImages[cur.map]) { loadMap(cur.map); renderMap(); } };
 $('#miCalib').onclick = () => {
+  setDraw(false);
   cur.calib = !cur.calib;
   $('#miCalib').classList.toggle('on', cur.calib);
   menu.hidden = true;
@@ -1992,6 +2009,179 @@ async function saveFile(blob, name) {
 }
 $('#miCSV').onclick = $('#listCSVBtn').onclick = exportCSV;
 
+/* ================= 手書き ================= */
+const STROKE = { red: '#e53935', blue: '#1e66f5', green: '#2e7d32', black: '#1a202c' };
+const STROKE_W = 12, STROKE_SCALE = 10000; // 太さ(地図の画素)、点の座標の目盛り(地図の幅と高さをそれぞれ 10000 とする)
+let drawG = null;
+let drawUndo = []; // この画面で描いた線(add)と消した線(del)。新しいものが後ろ
+function pathD(pts) { return 'M' + pts.map((p) => `${p[0].toFixed(1)} ${p[1].toFixed(1)}`).join('L'); }
+function strokePts(s, dim) {
+  const out = [];
+  for (let i = 0; i < s.points.length; i += 2) out.push([s.points[i] / STROKE_SCALE * dim.w, s.points[i + 1] / STROKE_SCALE * dim.h]);
+  return out;
+}
+function strokeEl(color, pts) {
+  return elt('path', { d: pathD(pts), fill: 'none', stroke: STROKE[color] || STROKE.black, 'stroke-width': STROKE_W, 'stroke-linecap': 'round', 'stroke-linejoin': 'round', 'stroke-opacity': 0.85, 'pointer-events': 'none' });
+}
+function shownStrokes() { return (state.strokes || []).filter((s) => s.day === cur.day && s.map_id === cur.map); }
+function renderStrokes() {
+  const dim = mapImages[cur.map];
+  if (!drawG || !dim) return;
+  drawG.replaceChildren();
+  if (!cur.showDraw && !cur.draw) return;
+  for (const s of shownStrokes()) drawG.appendChild(strokeEl(s.color, strokePts(s, dim)));
+}
+function setDraw(on) {
+  if (on && state.all) { toast('「すべてのグループ」では描けません。描くグループを選んでください'); return; }
+  if (on && !confirmDiscard('手書きを始めます')) return;
+  if (on) {
+    closePanel();
+    stopPlacing();
+    cur.posEdit = cur.calib = false;
+    $('#miPosEdit').classList.remove('on');
+    $('#miCalib').classList.remove('on');
+  }
+  if (cur.draw !== on) drawUndo = [];
+  cur.draw = on;
+}
+function renderDrawBar() {
+  if (cur.draw && (state.all || !state.group || cur.locked)) cur.draw = false;
+  document.body.classList.toggle('drawing', cur.draw);
+  $('#miDraw').classList.toggle('on', cur.draw);
+  $('#drawBar').hidden = !cur.draw;
+  for (const b of document.querySelectorAll('#drawBar [data-tool]')) {
+    b.classList.toggle('on', b.dataset.tool === cur.drawTool);
+    b.setAttribute('aria-pressed', b.dataset.tool === cur.drawTool);
+  }
+  $('#drawUndo').disabled = !drawUndo.length;
+}
+$('#miDraw').onclick = () => { menu.hidden = true; setDraw(!cur.draw); setView('map'); renderAll(); };
+$('#drawDone').onclick = () => { setDraw(false); renderAll(); };
+for (const b of document.querySelectorAll('#drawBar [data-tool]')) b.onclick = () => { cur.drawTool = b.dataset.tool; renderDrawBar(); };
+
+function startStroke(start) {
+  const dim = mapImages[cur.map], p = toMap(start, dim);
+  drag = { type: 'stroke', tool: cur.drawTool, pts: [[p.x, p.y]], gone: new Set() };
+  if (drag.tool === 'erase') { eraseAt(p, p); return; }
+  drag.path = strokeEl(drag.tool, [drag.pts[0], drag.pts[0]]);
+  drawG.appendChild(drag.path);
+}
+function moveStroke(at) {
+  const p = toMap(at, mapImages[cur.map]), last = drag.pts[drag.pts.length - 1];
+  if (Math.hypot(p.x - last[0], p.y - last[1]) < 1.5 / viewScale()) return;
+  drag.pts.push([p.x, p.y]);
+  if (drag.tool === 'erase') eraseAt({ x: last[0], y: last[1] }, p);
+  else drag.path.setAttribute('d', pathD(drag.pts));
+}
+// 2本目の指が触れたときなど。描きかけも、消しかけも無かったことにする
+function cancelStroke() {
+  if (!drag || drag.type !== 'stroke') return;
+  drag = null;
+  renderStrokes();
+}
+// 点 p と線分 ab の距離
+function segDist(p, a, b) {
+  const dx = b[0] - a[0], dy = b[1] - a[1], l = dx * dx + dy * dy;
+  const t = l ? Math.min(1, Math.max(0, ((p[0] - a[0]) * dx + (p[1] - a[1]) * dy) / l)) : 0;
+  return Math.hypot(p[0] - a[0] - t * dx, p[1] - a[1] - t * dy);
+}
+function crosses(a, b, c, d) {
+  const side = (p, q, r) => (q[0] - p[0]) * (r[1] - p[1]) - (q[1] - p[1]) * (r[0] - p[0]);
+  return side(a, b, c) * side(a, b, d) < 0 && side(c, d, a) * side(c, d, b) < 0;
+}
+// 消しゴムが from から to へ動いた間に触れた線を、消す候補にする
+function eraseAt(from, to) {
+  const dim = mapImages[cur.map], near = 12 / viewScale() + STROKE_W / 2, a = [from.x, from.y], b = [to.x, to.y];
+  shownStrokes().forEach((s, i) => {
+    if (drag.gone.has(s) || !(s.id > 0)) return;
+    const pts = strokePts(s, dim);
+    for (let k = 1; k < pts.length; k++) {
+      const c = pts[k - 1], d = pts[k];
+      if (segDist(a, c, d) < near || segDist(b, c, d) < near || segDist(c, a, b) < near || segDist(d, a, b) < near || crosses(a, b, c, d)) {
+        drag.gone.add(s);
+        if (drawG.children[i]) drawG.children[i].style.display = 'none';
+        break;
+      }
+    }
+  });
+}
+// 形がほとんど変わらない点を間引く(Ramer–Douglas–Peucker)
+function thin(pts, tol) {
+  const keep = new Set([0, pts.length - 1]), todo = [[0, pts.length - 1]];
+  while (todo.length) {
+    const [i, j] = todo.pop();
+    let far = -1, max = tol;
+    for (let k = i + 1; k < j; k++) {
+      const d = segDist(pts[k], pts[i], pts[j]);
+      if (d > max) { max = d; far = k; }
+    }
+    if (far > 0) { keep.add(far); todo.push([i, far], [far, j]); }
+  }
+  return pts.filter((_, k) => keep.has(k));
+}
+async function endStroke(d) {
+  if (d.tool === 'erase') { await removeStrokes([...d.gone], true); return; }
+  const dim = mapImages[cur.map];
+  let pts = d.pts.length > 1 ? d.pts : [d.pts[0], d.pts[0]]; // 1回触れただけなら点
+  for (let tol = 1; ; tol *= 2) {
+    const t = thin(pts, tol);
+    if (t.length <= 2000) { pts = t; break; }
+  }
+  const unit = (v, size) => Math.min(STROKE_SCALE, Math.max(0, Math.round(v / size * STROKE_SCALE)));
+  await addStroke({ day: cur.day, map_id: cur.map, color: d.tool, points: pts.flatMap(([x, y]) => [unit(x, dim.w), unit(y, dim.h)]) }, true);
+}
+let strokeSeq = 0;
+async function addStroke(s, undoable) {
+  const temp = { ...s, id: -(++strokeSeq) }; // 保存が終わるまでの仮のもの
+  const others = () => state.strokes.filter((x) => x !== temp);
+  (state.strokes ||= []).push(temp);
+  renderStrokes();
+  let ok = false;
+  try {
+    const saved = await api('POST', '/api/strokes', s);
+    state.strokes = [...others().filter((x) => x.id !== saved.id), saved];
+    if (undoable && cur.draw) drawUndo.push({ add: saved });
+    ok = true;
+  } catch (e) {
+    state.strokes = others();
+  }
+  if (!drag) renderStrokes();
+  renderDrawBar();
+  return ok;
+}
+async function removeStrokes(list, undoable) {
+  if (!list.length) return true;
+  state.strokes = state.strokes.filter((s) => !list.includes(s));
+  renderStrokes();
+  const res = await Promise.allSettled(list.map((s) => api('DELETE', `/api/strokes/${s.id}`)));
+  const gone = list.filter((_, i) => res[i].status === 'fulfilled'), left = list.filter((s) => !gone.includes(s));
+  const has = new Set(state.strokes.map((s) => s.id));
+  state.strokes = [...state.strokes.filter((s) => !gone.some((g) => g.id === s.id)), ...left.filter((s) => !has.has(s.id))];
+  if (undoable && gone.length && cur.draw) drawUndo.push({ del: gone });
+  if (!drag) renderStrokes();
+  renderDrawBar();
+  return !left.length;
+}
+$('#drawUndo').onclick = async () => {
+  const last = drawUndo.pop();
+  renderDrawBar();
+  if (!last) return;
+  const at = last.add || last.del[0]; // 別の日や地図のものなら、そこを開いて見せる
+  if (at.day !== cur.day || at.map_id !== cur.map) {
+    cur.day = at.day;
+    cur.map = at.map_id;
+    renderAll();
+  }
+  if (last.add) {
+    if (!await removeStrokes([last.add])) drawUndo.push(last);
+    return;
+  }
+  const failed = [];
+  for (const { day, map_id, color, points, ...old } of last.del) if (!await addStroke({ day, map_id, color, points })) failed.push({ day, map_id, color, points, ...old });
+  if (failed.length) drawUndo.push({ del: failed });
+  renderDrawBar();
+};
+
 /* ================= 過去の回 ================= */
 const archiveDlg = $('#archiveDlg');
 $('#miArchive').onclick = async () => {
@@ -2018,6 +2208,7 @@ $('#lockBtn').onclick = () => {
   if (!cur.locked && !confirmDiscard('ロックします')) return;
   cur.locked = !cur.locked;
   cur.posEdit = cur.calib = false;
+  setDraw(false);
   $('#miPosEdit').classList.remove('on');
   $('#miCalib').classList.remove('on');
   stopPlacing();
@@ -2266,7 +2457,7 @@ $('#miExport').onclick = async () => {
   }));
   clone.querySelectorAll('.pic').forEach((el) => el.remove());
   const svgStr = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="${v.x} ${v.y} ${v.w} ${v.h}" width="${v.w}" height="${v.h}">` +
-    `<style>${exportCSS()}</style>` + (showVector() ? new XMLSerializer().serializeToString(vectorMap(cur.map, dim)) : '') + new XMLSerializer().serializeToString(clone) + '</svg>';
+    `<style>${exportCSS()}</style>` + (showVector() ? new XMLSerializer().serializeToString(vectorMap(cur.map, dim)) : '') + new XMLSerializer().serializeToString(drawG) + new XMLSerializer().serializeToString(clone) + '</svg>';
   const url = URL.createObjectURL(new Blob([svgStr], { type: 'image/svg+xml' }));
   await new Promise((res, rej) => {
     const i = new Image();

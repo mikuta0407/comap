@@ -175,6 +175,8 @@ func (s *Server) routes() http.Handler {
 	mux.HandleFunc("PUT /api/circles/{id}/image", s.withAPIAuth(s.apiPutImage))
 	mux.HandleFunc("DELETE /api/circles/{id}/image", s.withAPIAuth(s.apiDeleteImage))
 	mux.HandleFunc("GET /images/{name}", s.withAPIAuth(s.getImage))
+	mux.HandleFunc("POST /api/strokes", s.withAPIAuth(s.apiCreateStroke))
+	mux.HandleFunc("DELETE /api/strokes/{id}", s.withAPIAuth(s.apiDeleteStroke))
 	mux.HandleFunc("POST /api/import", s.withAPIAuth(s.apiImport))
 	mux.HandleFunc("POST /api/blocks", s.withAdmin(s.apiCreateBlock))
 	mux.HandleFunc("PUT /api/blocks/{id}", s.withAdmin(s.apiUpdateBlock))

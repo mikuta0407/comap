@@ -33,6 +33,7 @@
       <button id="miVector">図形だけで表示(画像なし)</button>
       <button id="miView">表示設定(濃さ・文字・画像)</button>
       <button id="miArchive">過去の回</button>
+      <button id="miDraw">手書きモード</button>
       <button id="miPosEdit">位置編集モード</button>
       <button id="miCalib">ブロック調整モード</button>
       <button id="miReload">再読み込み</button>
@@ -60,6 +61,16 @@
     <div id="unplaced" hidden></div>
     <div id="calibHint" hidden>ブロック調整モード: 空き領域をドラッグでブロック枠を作成 / 枠クリックで編集・削除 / 右下の□で大きさ変更</div>
     <div id="posHint" hidden>位置編集モード: マーカーやラベルをドラッグで移動 / 終わったらメニューからオフにする</div>
+    <div id="drawBar" role="toolbar" aria-label="手書き" hidden>
+      <button data-tool="move" title="地図を動かす" aria-label="地図を動かす"><svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3v18M3 12h18M12 3l-2.5 2.5M12 3l2.5 2.5M12 21l-2.5-2.5M12 21l2.5-2.5M3 12l2.5-2.5M3 12l2.5 2.5M21 12l-2.5-2.5M21 12l-2.5 2.5"/></svg></button>
+      <button data-tool="red" title="赤で描く" aria-label="赤で描く"><i style="background:#e53935"></i></button>
+      <button data-tool="blue" title="青で描く" aria-label="青で描く"><i style="background:#1e66f5"></i></button>
+      <button data-tool="green" title="緑で描く" aria-label="緑で描く"><i style="background:#2e7d32"></i></button>
+      <button data-tool="black" title="黒で描く" aria-label="黒で描く"><i style="background:#1a202c"></i></button>
+      <button data-tool="erase" title="触れた線を1本ごと消す" aria-label="触れた線を1本ごと消す"><svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M8.5 19.5h11M4.6 14.4l8.8-8.8a2 2 0 0 1 2.8 0l3.2 3.2a2 2 0 0 1 0 2.8l-7.9 7.9H8.3l-3.7-3.7a1 1 0 0 1 0-1.4zM9.5 9.5l6 6"/></svg></button>
+      <button id="drawUndo" title="取り消し" aria-label="取り消し"><svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M8 5L4 9l4 4M4 9h10a5.5 5.5 0 0 1 0 11h-3"/></svg></button>
+      <button id="drawDone">終了</button>
+    </div>
     <div id="mapwrap">
       <svg id="mapsvg" preserveAspectRatio="xMidYMid meet"></svg>
       <div id="mapMsg" hidden></div>
@@ -71,6 +82,7 @@
       <label>文字サイズ <span id="setLabelVal"></span><input id="setLabel" type="range" min="20" max="80" step="2"></label>
       <label>ラベル <select id="setMode"><option value="pic">画像だけ(無ければ文字)</option><option value="text">文字だけ</option><option value="both">文字+画像</option></select></label>
       <label class="toggle"><input id="setPrio" type="checkbox">優先度をラベルに出す</label>
+      <label class="toggle"><input id="setDraw" type="checkbox">手書きの線を出す</label>
       <label>画像の大きさ <span id="setPicVal"></span><input id="setPic" type="range" min="80" max="400" step="10"></label>
       <label>開いたときの地図 <select id="setRaster"><option value="">図形だけ(標準)</option><option value="1">画像</option></select></label>
       <button id="viewReset">標準に戻す</button>
